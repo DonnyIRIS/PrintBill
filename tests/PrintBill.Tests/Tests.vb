@@ -84,6 +84,16 @@ Public Module Tests
         CheckEq(Pricing.Total(10, 0.1D), 1D, "10 x 0.10")
         CheckEq(Pricing.Total(0, 0.5D), 0D, "0 pages")
         CheckEq(Pricing.Total(1234, 0.0375D), 46.28D, "1234 x 0.0375 = 46.275 -> 46.28")
+
+        ' Price per page is limited to 0.01 - 1.00.
+        CheckEq(Pricing.ClampPrice(0D), 0.01D, "price limit: zero becomes 0.01")
+        CheckEq(Pricing.ClampPrice(-5D), 0.01D, "price limit: negative becomes 0.01")
+        CheckEq(Pricing.ClampPrice(0.009D), 0.01D, "price limit: just under the minimum")
+        CheckEq(Pricing.ClampPrice(0.01D), 0.01D, "price limit: the minimum is allowed")
+        CheckEq(Pricing.ClampPrice(0.25D), 0.25D, "price limit: a normal price is unchanged")
+        CheckEq(Pricing.ClampPrice(1D), 1D, "price limit: the maximum is allowed")
+        CheckEq(Pricing.ClampPrice(1.01D), 1D, "price limit: just over the maximum")
+        CheckEq(Pricing.ClampPrice(250D), 1D, "price limit: far over the maximum")
     End Sub
 
     ' ------------------------------------------------------------------ store
@@ -96,6 +106,15 @@ Public Module Tests
             CheckEq(d.TargetPort, 9100, "default target port")
             CheckEq(d.BillingQueueName, "Billing Printer", "default queue name")
             Check(Not d.IsConfigured, "fresh settings are not configured")
+            Check(d.PriceBw >= 0.01D AndAlso d.PriceBw <= 1D AndAlso d.PriceColor >= 0.01D AndAlso d.PriceColor <= 1D, "default prices are within 0.01 - 1.00")
+
+            ' Prices outside 0.01 - 1.00 cannot be saved or loaded.
+            d.PriceBw = 0D
+            d.PriceColor = 7.5D
+            s.SaveSettings(d)
+            d = s.LoadSettings()
+            CheckEq(d.PriceBw, 0.01D, "a zero price is stored as 0.01")
+            CheckEq(d.PriceColor, 1D, "a price over 1.00 is stored as 1.00")
 
             d.BillingQueueName = "Billing – Ricoh ""2nd floor"""
             d.ListenPort = 9200

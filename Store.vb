@@ -47,8 +47,8 @@ Public NotInheritable Class Store
         s.TargetHost = GetText(map, "target_host", s.TargetHost)
         s.TargetPort = GetInt(map, "target_port", s.TargetPort)
         s.TargetPrinter = GetText(map, "target_printer", s.TargetPrinter)
-        s.PriceBw = GetDec(map, "price_bw", s.PriceBw)
-        s.PriceColor = GetDec(map, "price_color", s.PriceColor)
+        s.PriceBw = Pricing.ClampPrice(GetDec(map, "price_bw", s.PriceBw))
+        s.PriceColor = Pricing.ClampPrice(GetDec(map, "price_color", s.PriceColor))
         s.KeepSample = GetText(map, "keep_sample", "0") = "1"
         Return s
     End Function
@@ -60,8 +60,8 @@ Public NotInheritable Class Store
         Put("target_host", s.TargetHost)
         Put("target_port", s.TargetPort.ToString(CultureInfo.InvariantCulture))
         Put("target_printer", s.TargetPrinter)
-        Put("price_bw", s.PriceBw.ToString(CultureInfo.InvariantCulture))
-        Put("price_color", s.PriceColor.ToString(CultureInfo.InvariantCulture))
+        Put("price_bw", Pricing.ClampPrice(s.PriceBw).ToString(CultureInfo.InvariantCulture))
+        Put("price_color", Pricing.ClampPrice(s.PriceColor).ToString(CultureInfo.InvariantCulture))
         Put("keep_sample", If(s.KeepSample, "1", "0"))
     End Sub
 

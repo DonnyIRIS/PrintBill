@@ -143,7 +143,10 @@ Public Class SettingsForm
         ConfigurePrice(_numColor, settings.PriceColor)
         Dim colorLabel As Label = Ui.MakeLabel("Color:")
         colorLabel.Margin = New Padding(20, 6, 8, 6)
-        Dim prices As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("Black && White:"), _numBw, colorLabel, _numColor)
+        Dim rangeHint As Label = Ui.MakeLabel("(" & Ui.Money(Pricing.MinPrice) & " to " & Ui.Money(Pricing.MaxPrice) & " per page)")
+        rangeHint.ForeColor = SystemColors.GrayText
+        rangeHint.Margin = New Padding(14, 6, 3, 6)
+        Dim prices As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("Black && White:"), _numBw, colorLabel, _numColor, rangeHint)
         prices.Margin = New Padding(14, 0, 0, 12)
         root.Controls.Add(prices)
 
@@ -202,12 +205,13 @@ Public Class SettingsForm
     End Sub
 
     Private Shared Sub ConfigurePrice(n As NumericUpDown, value As Decimal)
-        n.DecimalPlaces = 4
+        ' Whole cents, from 0.01 to 1.00 per page.
+        n.DecimalPlaces = 2
         n.Increment = 0.01D
-        n.Minimum = 0
-        n.Maximum = 1000
-        n.Width = 90
-        n.Value = Math.Max(0D, Math.Min(1000D, value))
+        n.Minimum = Pricing.MinPrice
+        n.Maximum = Pricing.MaxPrice
+        n.Width = 80
+        n.Value = Math.Round(Pricing.ClampPrice(value), 2, MidpointRounding.AwayFromZero)
     End Sub
 
     ''' <summary>Lists installed printers, leaving out the Billing Printer itself, and selects the given one.</summary>
@@ -375,8 +379,8 @@ Public Class SettingsForm
             .TargetHost = _txtHost.Text.Trim(),
             .TargetPort = CInt(_numTargetPort.Value),
             .TargetPrinter = If(_cboTargetPrinter.SelectedItem Is Nothing, "", CStr(_cboTargetPrinter.SelectedItem)),
-            .PriceBw = _numBw.Value,
-            .PriceColor = _numColor.Value,
+            .PriceBw = Pricing.ClampPrice(_numBw.Value),
+            .PriceColor = Pricing.ClampPrice(_numColor.Value),
             .KeepSample = _chkSample.Checked}
 
         If s.BillingQueueName.Length = 0 Then

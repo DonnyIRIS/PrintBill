@@ -69,12 +69,12 @@ Public Class EditRecordForm
         root.Controls.Add(Ui.MakeFlow(_optBw, _optColor), 1, 4)
 
         root.Controls.Add(Ui.MakeLabel("Price per page:"), 0, 5)
-        _numPrice.DecimalPlaces = 4
+        _numPrice.DecimalPlaces = 2
         _numPrice.Increment = 0.01D
-        _numPrice.Minimum = 0
-        _numPrice.Maximum = 1000
-        _numPrice.Width = 90
-        _numPrice.Value = Math.Max(0D, Math.Min(1000D, record.PricePerPage))
+        _numPrice.Minimum = Pricing.MinPrice
+        _numPrice.Maximum = Pricing.MaxPrice
+        _numPrice.Width = 80
+        _numPrice.Value = Pricing.ClampPrice(record.PricePerPage)
         root.Controls.Add(_numPrice, 1, 5)
 
         root.Controls.Add(Ui.MakeLabel("Total:"), 0, 6)
@@ -107,7 +107,7 @@ Public Class EditRecordForm
     Private Sub OnTypeChanged(sender As Object, e As EventArgs)
         If _loading Then Return
         ' Switching type switches to today's price for that type; it can still be typed over.
-        _numPrice.Value = Math.Max(0D, Math.Min(1000D, _settings.PriceFor(_optColor.Checked)))
+        _numPrice.Value = Pricing.ClampPrice(_settings.PriceFor(_optColor.Checked))
         UpdateTotal()
     End Sub
 
@@ -124,7 +124,7 @@ Public Class EditRecordForm
         _record.BillingNumber = _txtBilling.Text.Trim()
         _record.Pages = CInt(_numPages.Value)
         _record.IsColor = _optColor.Checked
-        _record.PricePerPage = _numPrice.Value
+        _record.PricePerPage = Pricing.ClampPrice(_numPrice.Value)
         _record.Total = Pricing.Total(_record.Pages, _record.PricePerPage)
         DialogResult = DialogResult.OK
         Close()

@@ -1,4 +1,4 @@
-# PrintBill v1.3.0
+# PrintBill v1.3.1
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -24,7 +24,7 @@ By Don Coulson.
    - **Network printer at IP address** – enter the printer's IP and press **Test**.
    - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
-4. Under **3. Price per page**, enter the Black & White and Color prices.
+4. Under **3. Price per page**, enter the Black & White and Color prices. Each can be from $0.01 to $1.00 per page, in whole cents.
 5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
 6. Press **Save**.
 7. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.

@@ -184,6 +184,18 @@ Public Class MonthSummary
 End Class
 
 Public Module Pricing
+    ''' <summary>Lowest price per page that can be set.</summary>
+    Public Const MinPrice As Decimal = 0.01D
+    ''' <summary>Highest price per page that can be set.</summary>
+    Public Const MaxPrice As Decimal = 1D
+
+    ''' <summary>Brings a price per page into the allowed range (0.01 to 1.00).</summary>
+    Public Function ClampPrice(pricePerPage As Decimal) As Decimal
+        If pricePerPage < MinPrice Then Return MinPrice
+        If pricePerPage > MaxPrice Then Return MaxPrice
+        Return pricePerPage
+    End Function
+
     ''' <summary>Cost of a job: pages x price, rounded to cents (half rounds up).</summary>
     Public Function Total(pages As Integer, pricePerPage As Decimal) As Decimal
         Return Math.Round(CDec(pages) * pricePerPage, 2, MidpointRounding.AwayFromZero)
