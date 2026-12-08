@@ -24,6 +24,7 @@
     <Compile Include="..\..\XlsxWriter.vb" Link="Core\XlsxWriter.vb" />
     <Compile Include="..\..\ExportOptions.vb" Link="Core\ExportOptions.vb" />
     <Compile Include="..\..\UpdateCheck.vb" Link="Core\UpdateCheck.vb" />
+    <Compile Include="..\..\SetupOptions.vb" Link="Core\SetupOptions.vb" />
   </ItemGroup>
 
 </Project>

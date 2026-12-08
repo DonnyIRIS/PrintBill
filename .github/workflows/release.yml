@@ -64,6 +64,19 @@ jobs:
           if ($built -ne $env:VERSION) { throw "Built version $built, expected $env:VERSION" }
           Write-Host "PrintBill.exe is version $built, $((Get-Item $exe).Length) bytes"
 
+      - name: Build the test harness
+        shell: pwsh
+        run: dotnet build tests/UiShots -c Release
+
+      # Real Windows: unattended install, the install script, and the self-update swap on a running copy.
+      - name: Check install and self-update on Windows
+        shell: pwsh
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN
+
       - name: Publish the release
         shell: pwsh
         env:

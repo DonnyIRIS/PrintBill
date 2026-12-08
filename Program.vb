@@ -13,6 +13,7 @@ Imports System.Windows.Forms
 '''   PrintBill.exe            starts PrintBill (if needed) and opens the Print Log
 '''   PrintBill.exe /startup   starts quietly at sign-in, tray icon only
 '''   PrintBill.exe /stop      stops the copy that is running (for scripts and administrators)
+'''   PrintBill.exe /install   sets this PC up in one go without showing a window (see SetupOptions for the choices)
 '''   PrintBill.exe /updated   used by the self-update: starts quietly once the previous version has closed
 '''   PrintBill.exe /selftest  used by the self-update: checks this copy can start and open the database, then exits
 ''' </summary>
@@ -49,6 +50,12 @@ Public Module Program
                 End Try
                 Environment.ExitCode = 3
             End Try
+            Return
+        End If
+
+        ' /install: unattended setup. What happened is written to install-log.txt; the exit code says whether it worked.
+        If SetupOptions.IsRequested(args) Then
+            Environment.ExitCode = Installer.RunUnattended(args)
             Return
         End If
 

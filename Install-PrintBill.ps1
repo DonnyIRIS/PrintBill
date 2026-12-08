@@ -1,0 +1,91 @@
+<#
+.SYNOPSIS
+    Sets one PC up with PrintBill in a single command: downloads the newest release from GitHub,
+    checks it, installs it for the signed-in user, saves the settings and starts it.
+
+.DESCRIPTION
+    Run this as the person who prints (not "as administrator"): PrintBill installs per user.
+    Windows asks for an administrator once, only when -DriverFrom is given (to create the Billing Printer).
+
+    After this, the PC keeps itself up to date from the same repository.
+
+.EXAMPLE
+    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "HP LaserJet 4100 PCL6"
+
+.EXAMPLE
+    # Public repository: no token needed.
+    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
+#>
+[CmdletBinding()]
+param(
+    # Access token with read-only Contents access to the repository. Needed only while the repository is private.
+    [string]$Token = "",
+    # GitHub repository (owner/name) the program and its updates come from.
+    [string]$Repo = "DonnyIRIS/PrintBill",
+    # The real printer's IP address (add :port when it is not 9100).
+    [string]$PrinterIp = "",
+    # Or: release jobs through this installed Windows printer instead of an IP address.
+    [string]$WindowsPrinter = "",
+    # Price per page, 0.01 to 1.00, written like 0.10.
+    [string]$BwPrice = "",
+    [string]$ColorPrice = "",
+    # Create the Billing Printer with the same driver as this installed printer.
+    [string]$DriverFrom = "",
+    # Do not start PrintBill afterwards.
+    [switch]$NoStart
+)
+
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+if ($Repo -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$') { throw "Write the repository as owner/name, for example DonnyIRIS/PrintBill." }
+
+$headers = @{ 'User-Agent' = 'PrintBill-Installer'; 'Accept' = 'application/vnd.github+json' }
+if ($Token) { $headers['Authorization'] = "Bearer $Token" }
+
+Write-Host "Looking for the newest PrintBill release in $Repo ..."
+try {
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers
+} catch {
+    if (-not $Token) { throw "No release could be read from $Repo. If the repository is private, pass -Token. ($($_.Exception.Message))" }
+    throw "No release could be read from $Repo. Check the token and the repository name. ($($_.Exception.Message))"
+}
+$asset = @($release.assets | Where-Object { $_.name -eq 'PrintBill.exe' })[0]
+if (-not $asset) { throw "Release $($release.tag_name) has no PrintBill.exe attached." }
+if ($asset.digest -notmatch '^sha256:([0-9a-fA-F]{64})$') { throw "Release $($release.tag_name) has no checksum from GitHub, so the download cannot be verified." }
+$expected = $Matches[1].ToLowerInvariant()
+
+$folder = Join-Path $env:TEMP ("PrintBill-setup-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $folder | Out-Null
+$exe = Join-Path $folder 'PrintBill.exe'
+try {
+    Write-Host "Downloading PrintBill $($release.tag_name) ..."
+    $download = @{ 'User-Agent' = 'PrintBill-Installer'; 'Accept' = 'application/octet-stream' }
+    if ($Token) { $download['Authorization'] = "Bearer $Token" }
+    $ProgressPreference = 'SilentlyContinue'
+    Invoke-WebRequest -Uri $asset.url -Headers $download -OutFile $exe -UseBasicParsing
+
+    $actual = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) { throw "The download does not match GitHub's checksum, so it was not used." }
+
+    $arguments = @('/install')
+    if ($PrinterIp)      { $arguments += "/printer:$PrinterIp" }
+    if ($WindowsPrinter) { $arguments += "`"/windowsprinter:$WindowsPrinter`"" }
+    if ($BwPrice)        { $arguments += "/bw:$BwPrice" }
+    if ($ColorPrice)     { $arguments += "/color:$ColorPrice" }
+    if ($DriverFrom)     { $arguments += "`"/driver:$DriverFrom`"" }
+    if ($Token)          { $arguments += "/token:$Token" }
+    $arguments += "/repo:$Repo"
+    if ($NoStart)        { $arguments += '/nostart' }
+
+    Write-Host "Installing ..."
+    $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
+    $process.WaitForExit()
+
+    $log = Join-Path $env:LOCALAPPDATA 'PrintBill\install-log.txt'
+    if (Test-Path $log) { Get-Content $log | ForEach-Object { Write-Host "  $_" } }
+    if ($process.ExitCode -ne 0) { throw "PrintBill setup did not finish cleanly (code $($process.ExitCode)). See the lines above." }
+    Write-Host "Done. PrintBill $($release.tag_name) is installed and will keep itself up to date."
+} finally {
+    Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
+}

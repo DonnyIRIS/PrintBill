@@ -194,4 +194,126 @@ Public NotInheritable Class Installer
         linkType.InvokeMember("IconLocation", BindingFlags.SetProperty, Nothing, link, New Object() {targetPath & ",0"})
         linkType.InvokeMember("Save", BindingFlags.InvokeMethod, Nothing, link, Nothing)
     End Sub
+
+    ' ------------------------------------------------------ unattended setup
+
+    ''' <summary>Where "PrintBill.exe /install" writes what it did (a windowed program has no console to print to).</summary>
+    Public Shared ReadOnly Property InstallLogPath As String
+        Get
+            Return Path.Combine(AppPaths.DataDir, "install-log.txt")
+        End Get
+    End Property
+
+    ''' <summary>
+    ''' "PrintBill.exe /install ...": sets this PC up for the signed-in user without showing a window.
+    ''' Saves the given settings, installs the program with its icons and start-with-Windows entry,
+    ''' creates the Billing Printer when /driver is given, and starts PrintBill.
+    ''' Returns 0 when everything worked, 2 for a bad command line, 3 when the install failed,
+    ''' 4 when the install worked but the Billing Printer could not be created.
+    ''' </summary>
+    Public Shared Function RunUnattended(args As String()) As Integer
+        Dim log As New List(Of String)()
+        log.Add("PrintBill " & Updater.CurrentVersion.ToString(3) & " unattended setup, " & DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
+        Dim code As Integer = 0
+        Try
+            Dim options As SetupOptions = SetupOptions.Parse(args)
+            If options.Errors.Count > 0 Then
+                For Each problem In options.Errors
+                    log.Add("ERROR: " & problem)
+                Next
+                log.Add("Nothing was changed.")
+                code = 2
+            Else
+                code = RunUnattended(options, log)
+            End If
+        Catch ex As Exception
+            log.Add("ERROR: " & ex.Message)
+            code = 3
+        End Try
+        log.Add(If(code = 0, "RESULT: OK", "RESULT: FAILED (code " & code.ToString() & ")"))
+        Try
+            Directory.CreateDirectory(AppPaths.DataDir)
+            File.WriteAllLines(InstallLogPath, log)
+        Catch
+        End Try
+        Return code
+    End Function
+
+    Private Shared Function RunUnattended(options As SetupOptions, log As List(Of String)) As Integer
+        ' A copy that is running would keep the old settings and lock the program file.
+        If InstanceSignal.Send(InstanceSignal.CommandStop) Then
+            log.Add("Stopped the copy of PrintBill that was running.")
+            WaitForOtherCopyToClose(15000)
+        End If
+
+        Directory.CreateDirectory(AppPaths.DataDir)
+        Dim settings As AppSettings
+        Using store As New Store(AppPaths.DatabasePath)
+            settings = store.LoadSettings()
+            options.ApplyTo(settings)
+            If options.Token IsNot Nothing Then settings.UpdateToken = Updater.Protect(options.Token)
+            store.SaveSettings(settings)
+        End Using
+        log.Add("Real printer: " & If(settings.IsConfigured, settings.TargetDescription, "(not set - open Settings to choose one)"))
+        log.Add("Price per page: Black & White " & settings.PriceBw.ToString("0.00##", Globalization.CultureInfo.InvariantCulture) &
+                ", Color " & settings.PriceColor.ToString("0.00##", Globalization.CultureInfo.InvariantCulture))
+        log.Add("Updates: " & If(settings.UpdateAuto, "automatic", "off") & " from " & settings.UpdateRepo &
+                If(settings.UpdateToken.Length > 0, " (access token saved)", " (no access token)"))
+
+        Directory.CreateDirectory(InstallDir)
+        If Not IsRunningInstalledCopy Then File.Copy(CurrentExe, InstalledExe, True)
+        SetStartWithWindows(True, InstalledExe)
+        log.Add("Installed to " & InstalledExe & "; starts at sign-in.")
+        ' The icons are a convenience: a PC where Windows will not create them is still set up.
+        Try
+            CreateShortcut(ShortcutPath, InstalledExe, "PrintBill - print log and billing totals")
+            CreateShortcut(DesktopShortcutPath, InstalledExe, "Open the PrintBill print log and billing totals")
+            log.Add("Start Menu and desktop icons created.")
+        Catch ex As Exception
+            log.Add("WARNING: The Start Menu and desktop icons could not be created (" & ex.Message & "). Use Add desktop icon in Settings.")
+        End Try
+
+        Dim code As Integer = 0
+        If options.DriverFrom IsNot Nothing Then
+            Dim source As Spooler.PrinterDetails = Spooler.GetDetails(options.DriverFrom)
+            If source Is Nothing OrElse String.IsNullOrEmpty(source.Driver) Then
+                log.Add("ERROR: There is no installed printer named """ & options.DriverFrom & """ to take the driver from. The Billing Printer was not created.")
+                code = 4
+            Else
+                Dim message As String = ""
+                If PrinterSetup.CreateBillingPrinter(settings.BillingQueueName, source.Driver, settings.ListenPort, message) Then
+                    log.Add("Billing Printer: " & message.Replace(Environment.NewLine, " "))
+                Else
+                    log.Add("ERROR: Billing Printer: " & message.Replace(Environment.NewLine, " "))
+                    code = 4
+                End If
+            End If
+        Else
+            log.Add("Billing Printer: not asked for (/driver was not given).")
+        End If
+
+        If options.NoStart Then
+            log.Add("PrintBill was not started (/nostart).")
+        Else
+            Dim psi As New ProcessStartInfo(InstalledExe, "/startup") With {.UseShellExecute = False, .WorkingDirectory = InstallDir}
+            Process.Start(psi).Dispose()
+            log.Add("PrintBill is running.")
+        End If
+        Return code
+    End Function
+
+    ''' <summary>Waits until no other copy of PrintBill holds the single-instance lock (or the time is up).</summary>
+    Private Shared Sub WaitForOtherCopyToClose(timeoutMs As Integer)
+        Dim waited As Stopwatch = Stopwatch.StartNew()
+        Do While waited.ElapsedMilliseconds < timeoutMs
+            Dim createdNew As Boolean
+            Using probe As New Threading.Mutex(True, "PrintBill.SingleInstance", createdNew)
+                If createdNew Then
+                    probe.ReleaseMutex()
+                    Return
+                End If
+            End Using
+            Threading.Thread.Sleep(250)
+        Loop
+    End Sub
 End Class

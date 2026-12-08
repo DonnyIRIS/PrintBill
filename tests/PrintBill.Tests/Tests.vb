@@ -50,6 +50,7 @@ Public Module Tests
         Run("clients, search and metrics", AddressOf TestClients)
         Run("monthly report", AddressOf TestMonthReport)
         Run("update rules", AddressOf TestUpdateCheck)
+        Run("unattended setup options", AddressOf TestSetupOptions)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
@@ -1509,5 +1510,74 @@ Public Module Tests
             s.SaveSettings(d)
             CheckEq(s.LoadSettings().UpdateRepo, "DonnyIRIS/PrintBill", "a bad repository name falls back to the default")
         End Using
+    End Sub
+
+    Private Sub TestSetupOptions()
+        Check(SetupOptions.IsRequested({"/startup", "/INSTALL"}), "/install is recognised in any capitals")
+        Check(Not SetupOptions.IsRequested({"/startup", "/installer", "install"}), "only /install itself asks for the setup")
+
+        Dim o As SetupOptions = SetupOptions.Parse({"/install", "/printer:192.168.1.50", "/bw:0.10", "/color:0.50", "/driver:HP LaserJet 4100 PCL6",
+                                                    "/token:github_pat_abc", "/repo:DonnyIRIS/PrintBill", "/updates:on"})
+        CheckEq(o.Errors.Count, 0, "a full command line has no errors")
+        CheckEq(o.TargetHost, "192.168.1.50", "setup: printer address")
+        Check(Not o.TargetPort.HasValue, "setup: port left alone when not given")
+        CheckEq(o.PriceBw.Value, 0.1D, "setup: B&W price")
+        CheckEq(o.PriceColor.Value, 0.5D, "setup: color price")
+        CheckEq(o.DriverFrom, "HP LaserJet 4100 PCL6", "setup: driver source keeps its spaces")
+        CheckEq(o.Token, "github_pat_abc", "setup: token")
+        CheckEq(o.Repo, "DonnyIRIS/PrintBill", "setup: repository")
+        CheckEq(o.UpdateAuto.Value, True, "setup: updates on")
+        Check(Not o.NoStart, "setup: starts PrintBill unless told not to")
+
+        o = SetupOptions.Parse({"/install", "/PRINTER=10.0.0.9:9101", "/port:9200", "/queue:""Client Printer""", "/updates:off", "/nostart", "/colour:1.00", "/bw:0.01"})
+        CheckEq(o.Errors.Count, 0, "= works like :, names in any capitals, quotes are dropped")
+        CheckEq(o.TargetHost, "10.0.0.9", "setup: address before the port")
+        CheckEq(o.TargetPort.Value, 9101, "setup: port after the address")
+        CheckEq(o.ListenPort.Value, 9200, "setup: listening port")
+        CheckEq(o.QueueName, "Client Printer", "setup: Billing Printer name")
+        CheckEq(o.UpdateAuto.Value, False, "setup: updates off")
+        Check(o.NoStart, "setup: /nostart")
+        CheckEq(o.PriceColor.Value, 1D, "setup: highest price accepted")
+        CheckEq(o.PriceBw.Value, 0.01D, "setup: lowest price accepted")
+
+        o = SetupOptions.Parse({"/install", "/windowsprinter:Front Desk Canon"})
+        CheckEq(o.TargetPrinter, "Front Desk Canon", "setup: Windows printer")
+        Check(o.TargetHost Is Nothing, "setup: no address when a Windows printer is given")
+        CheckEq(SetupOptions.Parse({"/install", "/printer:fe80::1"}).TargetHost, "fe80::1", "setup: an IPv6 address is taken whole")
+        CheckEq(SetupOptions.Parse({"/install", "/printer:printer.office.local"}).TargetHost, "printer.office.local", "setup: a printer name instead of an address")
+        CheckEq(SetupOptions.Parse({"/install", "/token:"}).Token, "", "setup: an empty token means remove it")
+        Check(SetupOptions.Parse({"/install"}).Token Is Nothing, "setup: no /token means leave it alone")
+        CheckEq(SetupOptions.Parse({"/install"}).Errors.Count, 0, "setup: /install alone is fine")
+
+        For Each bad In {"/bw:0", "/bw:1.01", "/bw:0.005", "/bw:0,10", "/bw:ten", "/bw:", "/bw:-0.10", "/color:2", "/bw:0.105",
+                         "/printer:", "/printer:1.2.3.4:0", "/printer:1.2.3.4:99999", "/printer:1.2.3.4:abc", "/printer:two words", "/printer:\\server\share",
+                         "/port:0", "/port:70000", "/port:x", "/repo:PrintBill", "/repo:a/b/c", "/updates:maybe", "/updates",
+                         "/windowsprinter:", "/driver:", "/queue:", "/prnter:1.2.3.4", "/silent", "printer:1.2.3.4", "1.2.3.4"}
+            Check(SetupOptions.Parse({"/install", bad}).Errors.Count > 0, "setup refuses: " & bad)
+        Next
+        Check(SetupOptions.Parse({"/install", "/printer:1.2.3.4", "/windowsprinter:X"}).Errors.Count > 0, "setup refuses both kinds of real printer at once")
+        Dim several As SetupOptions = SetupOptions.Parse({"/install", "/bw:9", "/color:9", "/oops"})
+        CheckEq(several.Errors.Count, 3, "setup lists every problem, not only the first")
+
+        ' Applying: only what was given changes.
+        Dim s As New AppSettings() With {.TargetMode = AppSettings.ModePrinter, .TargetPrinter = "Old", .PriceBw = 0.2D, .PriceColor = 0.6D,
+                                         .ListenPort = 9101, .UpdateRepo = "x/y", .UpdateAuto = True, .UpdateToken = "kept", .KeepSample = True}
+        SetupOptions.Parse({"/install", "/printer:192.168.1.50", "/bw:0.15"}).ApplyTo(s)
+        CheckEq(s.TargetMode, AppSettings.ModeIp, "apply: switches to the IP printer")
+        CheckEq(s.TargetHost, "192.168.1.50", "apply: address")
+        CheckEq(s.TargetPort, 9100, "apply: port stays at its default")
+        CheckEq(s.PriceBw, 0.15D, "apply: B&W price changed")
+        CheckEq(s.PriceColor, 0.6D, "apply: color price left alone")
+        CheckEq(s.UpdateRepo, "x/y", "apply: repository left alone")
+        CheckEq(s.UpdateToken, "kept", "apply: stored token left alone")
+        Check(s.KeepSample AndAlso s.UpdateAuto, "apply: other settings left alone")
+        Check(s.IsConfigured, "apply: the PC counts as set up")
+        SetupOptions.Parse({"/install", "/windowsprinter:Canon", "/updates:off", "/repo:DonnyIRIS/PrintBill", "/queue:Q", "/port:9300"}).ApplyTo(s)
+        CheckEq(s.TargetMode, AppSettings.ModePrinter, "apply: switches to the Windows printer")
+        CheckEq(s.TargetPrinter, "Canon", "apply: Windows printer name")
+        Check(Not s.UpdateAuto, "apply: updates off")
+        CheckEq(s.UpdateRepo, "DonnyIRIS/PrintBill", "apply: repository")
+        CheckEq(s.BillingQueueName, "Q", "apply: Billing Printer name")
+        CheckEq(s.ListenPort, 9300, "apply: listening port")
     End Sub
 End Module

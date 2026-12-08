@@ -67,7 +67,17 @@ Public Module Shots
                     Dim apiBase As String = args(2)
                     Dim repo As String = args(3)
                     Dim token As String = If(args(4) = "-", "", args(4))
-                    Dim found As UpdateCheckResult = Updater.Check(repo, token, apiBase)
+                    ' A last argument like "as:0.0.1" makes the check behave as if that version were the one running.
+                    Dim found As UpdateCheckResult
+                    Dim pretend As String = Nothing
+                    For Each a In args
+                        If a.StartsWith("as:", StringComparison.Ordinal) Then pretend = a.Substring(3)
+                    Next
+                    If pretend Is Nothing Then
+                        found = Updater.Check(repo, token, apiBase)
+                    Else
+                        found = Updater.Check(repo, token, Version.Parse(pretend), apiBase)
+                    End If
                     Console.WriteLine("CHECK " & found.State.ToString() & " | " & found.Message)
                     If found.State = UpdateState.Available AndAlso args(5) <> "-" Then
                         Try
