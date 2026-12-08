@@ -10,15 +10,15 @@
     After this, the PC keeps itself up to date from the same repository.
 
 .EXAMPLE
-    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "HP LaserJet 4100 PCL6"
+    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -DriverFrom "HP LaserJet 4100 PCL6"
 
 .EXAMPLE
     # Without saving the script first (public repository):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50
 
 .EXAMPLE
     # Private repository: pass an access token with read-only Contents access.
-    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
+    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50
 #>
 [CmdletBinding()]
 param(
@@ -30,7 +30,7 @@ param(
     [string]$PrinterIp = "",
     # Or: release jobs through this installed Windows printer instead of an IP address.
     [string]$WindowsPrinter = "",
-    # Price per page, 0.01 to 1.00, written like 0.10.
+    # Price per page, 0.01 to 1.00, written like 0.10. Left out, a new PC starts at 0.10 (Black & White) and 0.25 (Color).
     [string]$BwPrice = "",
     [string]$ColorPrice = "",
     # Create the Billing Printer with the same driver as this installed printer.

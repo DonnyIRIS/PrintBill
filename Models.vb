@@ -40,7 +40,7 @@ Public Class AppSettings
     Public Property TargetPort As Integer = 9100
     Public Property TargetPrinter As String = ""
     Public Property PriceBw As Decimal = 0.1D
-    Public Property PriceColor As Decimal = 0.5D
+    Public Property PriceColor As Decimal = 0.25D
     ''' <summary>Keep a copy of the most recent job's data for diagnostics.</summary>
     Public Property KeepSample As Boolean = False
     ''' <summary>Install new versions from the GitHub repository by itself.</summary>

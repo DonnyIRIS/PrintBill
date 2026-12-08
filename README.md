@@ -23,7 +23,7 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 Sign in as the person who prints (not "as administrator"), open PowerShell, and paste this one line after replacing the two values in angle brackets:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp <printer IP address> -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "<name of the real printer in Windows>"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp <printer IP address> -DriverFrom "<name of the real printer in Windows>"
 ```
 
 For example `-PrinterIp 192.168.1.50` and `-DriverFrom "HP LaserJet 4100 PCL6"`. The printer's name is the one shown in Windows under Printers & scanners. If the name is not an installed printer, nothing is changed and the installed printers are listed.
@@ -33,6 +33,7 @@ It fetches the setup script from this repository, which downloads the newest rel
 If you would rather keep the script on a USB stick or a share, save `Install-PrintBill.ps1` and run it with the same values: `.\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 ...`
 
 - `-Token` is only for a private repository (see Updates).
+- The price per page starts at $0.10 for Black & White and $0.25 for Color. Add `-BwPrice 0.15 -ColorPrice 0.40` (your own figures) to set different prices, or change them later in Settings.
 - `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out when the PC already has a Billing Printer, or to skip that step.
 - A PC that already has an older PrintBill is simply brought up to date: the running copy is stopped and replaced, and its print log and settings are kept.
 - Use `-WindowsPrinter "Name"` instead of `-PrinterIp` to release jobs through an installed Windows printer (USB or shared).
@@ -42,10 +43,10 @@ If you would rather keep the script on a USB stick or a share, save `Install-Pri
 The script is a wrapper around the program's own unattended setup, which can be used directly when `PrintBill.exe` is already on the PC:
 
 ```
-PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.50 "/driver:Name of the real printer"
+PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.25 "/driver:Name of the real printer"
 ```
 
-Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.50`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
+Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.25`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
 
 Afterwards, print a test page to **Billing Printer**, then remove or rename the direct printer entry so people cannot print around PrintBill.
 
@@ -56,7 +57,7 @@ Afterwards, print a test page to **Billing Printer**, then remove or rename the 
    - **Network printer at IP address** – enter the printer's IP and press **Test**.
    - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
-4. Under **3. Price per page**, enter the Black & White and Color prices. Each can be from $0.01 to $1.00 per page, in whole cents.
+4. Under **3. Price per page**, check the Black & White and Color prices. They start at $0.10 and $0.25; each can be from $0.01 to $1.00 per page, in whole cents.
 5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
 6. Under **5. Updates**, leave **Install new versions automatically** ticked.
 7. Press **Save**.
@@ -138,7 +139,7 @@ PrintBill keeps itself up to date from the GitHub repository.
 
 1. A change is pushed to the `main` branch of `DonnyIRIS/PrintBill`.
 2. GitHub runs the tests, builds `PrintBill.exe` on Windows, installs and updates it once on that Windows machine as a check, and only then publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about three minutes. If any check fails, nothing is published and the PCs stay as they are.
-3. Each installed PrintBill looks at the newest release a minute after it starts and then every 6 hours. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
+3. Each installed PrintBill looks at the newest release a minute after it starts and then every hour. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
 
 **Version numbers**
 
@@ -146,7 +147,7 @@ Releases are numbered `major.minor.run`, for example 1.7.12: `major.minor` comes
 
 **No sign-in needed**
 
-The repository is public, so a PC needs no token or account to update. GitHub allows 60 such requests an hour from one internet address; an office of PCs checking every 6 hours uses a handful.
+The repository is public, so a PC needs no token or account to update. GitHub allows 60 such requests an hour from one internet address; each PC uses one an hour, so that is enough for dozens of PCs behind one internet connection.
 
 **If the repository is ever made private: the access token**
 
@@ -170,7 +171,8 @@ If any check fails, nothing changes and Settings shows the reason next to **Chec
 **Things to know**
 
 - Only the installed copy (after **Install for this user**) updates itself. A copy run from a build folder does not.
-- **Check for updates now** only looks and reports; installing happens by itself shortly after Settings is saved and closed.
+- To update by hand at any time, right-click the PrintBill icon near the clock and choose **Check for Updates…**. It says whether this is the newest version and, when it is not, downloads and installs the new one straight away. **Check for updates now** in Settings does the same after asking. This works even when automatic updates are switched off.
+- A print job that is arriving, waiting or being answered is never interrupted: the new version is installed as soon as that job is finished.
 - Untick **Install new versions automatically** to stop updates on a PC.
 - The swap takes a few seconds. Jobs sent in that moment wait in the Windows print queue and go through when the new version is up.
 - Settings, the print log and held jobs are not touched by an update.

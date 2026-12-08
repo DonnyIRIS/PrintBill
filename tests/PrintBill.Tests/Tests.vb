@@ -118,6 +118,8 @@ Public Module Tests
             CheckEq(d.BillingQueueName, "Billing Printer", "default queue name")
             Check(Not d.IsConfigured, "fresh settings are not configured")
             Check(d.PriceBw >= 0.01D AndAlso d.PriceBw <= 1D AndAlso d.PriceColor >= 0.01D AndAlso d.PriceColor <= 1D, "default prices are within 0.01 - 1.00")
+            CheckEq(d.PriceBw, 0.1D, "a new PC starts at 0.10 per Black & White page")
+            CheckEq(d.PriceColor, 0.25D, "a new PC starts at 0.25 per color page")
 
             ' Prices outside 0.01 - 1.00 cannot be saved or loaded.
             d.PriceBw = 0D

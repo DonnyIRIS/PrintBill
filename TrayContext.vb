@@ -40,8 +40,10 @@ Public Class TrayContext
     Private _stagedVersion As Version
     ''' <summary>What the last check found, for the Settings window.</summary>
     Private _updateStatus As String = ""
+    ''' <summary>True from the moment somebody asks for an update until it has been reported or installed.</summary>
+    Private _manualUpdate As Boolean
     Private Const FirstUpdateCheckMs As Integer = 45 * 1000
-    Private Const UpdateCheckEveryMs As Integer = 6 * 60 * 60 * 1000
+    Private Const UpdateCheckEveryMs As Integer = 60 * 60 * 1000
     Private Const UpdateRetryIdleMs As Integer = 60 * 1000
 
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
@@ -65,6 +67,7 @@ Public Class TrayContext
                                                          If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.ShowMonthlyReport()
                                                      End Sub)
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
+        menu.Items.Add("Check for &Updates…", Nothing, Sub() UpdateNow())
         menu.Items.Add(New ToolStripSeparator())
         menu.Items.Add("S&top PrintBill…", Nothing, Sub() ExitRequested())
         AddHandler _menuWaiting.Click, Sub() ShowNextPrompt()
@@ -330,6 +333,11 @@ Public Class TrayContext
                     ExitNow()
                     Return
                 End If
+                If f.UpdateNowRequested Then
+                    ' Asked for from Settings: nothing on that page is saved, the update starts as soon as it has closed.
+                    Post(Sub() UpdateNow())
+                    Return
+                End If
                 If result <> DialogResult.OK OrElse f.Result Is Nothing Then Return
 
                 Dim restart As Boolean = f.Result.ListenPort <> _settings.ListenPort OrElse
@@ -382,7 +390,7 @@ Public Class TrayContext
     ' ----------------------------------------------------------- self-update
 
     ''' <summary>
-    ''' Looks for a new version (first shortly after starting, then every few hours). A new version is
+    ''' Looks for a new version (first shortly after starting, then every hour). A new version is
     ''' downloaded and checked in the background, then swapped in at the first quiet moment.
     ''' </summary>
     Private Sub OnUpdateTimer()
@@ -399,19 +407,59 @@ Public Class TrayContext
             _updateStatus = "Updates are installed only into the installed copy (use Install for this user)."
             Return
         End If
+        StartUpdateCheck(False)
+    End Sub
 
+    ''' <summary>
+    ''' "Check for Updates" from the menu or from Settings: looks now, whatever the automatic setting is,
+    ''' says what it found, and installs a newer version straight away.
+    ''' </summary>
+    Private Sub UpdateNow()
+        If _exiting Then Return
+        If Not Installer.IsRunningInstalledCopy Then
+            Ui.Info(Nothing, "Updates go into the installed copy of PrintBill." & Environment.NewLine & Environment.NewLine &
+                             "Open Settings, press ""Install for this user"", then start PrintBill from its icon and check again.")
+            Return
+        End If
+        _manualUpdate = True
+        If _stagedVersion IsNot Nothing Then
+            If Not TryApplyUpdate() Then Ui.Info(Nothing, WaitingToInstallText(_stagedVersion))
+            Return
+        End If
+        If _updateBusy Then
+            ' A check is already under way; it will report when it is done.
+            Balloon("Already checking for a new version…", ToolTipIcon.Info)
+            Return
+        End If
+        Balloon("Checking for a new version…", ToolTipIcon.Info)
+        StartUpdateCheck(True)
+    End Sub
+
+    Private Shared Function WaitingToInstallText(version As Version) As String
+        Return "Version " & version.ToString(3) & " is downloaded." & Environment.NewLine & Environment.NewLine &
+               "It will be installed as soon as the print job that is open or waiting is finished."
+    End Function
+
+    ''' <summary>
+    ''' Asks GitHub on a background thread. A newer version is downloaded, checked and test-started there,
+    ''' then handed back to be swapped in. manual = somebody asked, so the outcome is shown in a message.
+    ''' </summary>
+    Private Sub StartUpdateCheck(manual As Boolean)
         _updateBusy = True
         Dim repo As String = _settings.UpdateRepo
         Dim storedToken As String = _settings.UpdateToken
         Dim worker As New Threading.Thread(
             Sub()
                 Dim status As String
+                Dim outcome As UpdateState = UpdateState.Failed
                 Dim staged As Version = Nothing
                 Try
                     Dim token As String = Updater.Unprotect(storedToken)
                     Dim found As UpdateCheckResult = Updater.Check(repo, token)
                     status = found.Message
+                    outcome = found.State
                     If found.State = UpdateState.Available Then
+                        outcome = UpdateState.Failed
                         Updater.Download(found, repo, token, Updater.StagedPath)
                         Dim problem As String = Updater.SelfTest(Updater.StagedPath)
                         If problem.Length > 0 Then
@@ -419,22 +467,36 @@ Public Class TrayContext
                             status = "Version " & found.NewVersion.ToString(3) & " was downloaded but not installed: " & problem & "."
                         Else
                             staged = found.NewVersion
+                            outcome = UpdateState.Available
                             status = "Version " & found.NewVersion.ToString(3) & " is downloaded and will be installed as soon as nothing is open."
                         End If
                     End If
                 Catch ex As Exception
+                    outcome = UpdateState.Failed
                     status = "The update could not be downloaded: " & ex.Message
                 End Try
+                Dim shownStatus As String = status
                 Dim finalStatus As String = status & "  (checked " & DateTime.Now.ToString("g") & ")"
+                Dim finalOutcome As UpdateState = outcome
                 Post(Sub()
                          _updateBusy = False
                          _updateStatus = finalStatus
-                         If staged IsNot Nothing AndAlso Not _exiting Then
+                         If _exiting Then Return
+                         ' Somebody may have asked while an automatic check was already running.
+                         Dim tell As Boolean = manual OrElse _manualUpdate
+                         If staged IsNot Nothing Then
                              _stagedVersion = staged
                              _updateTimer.Stop()
                              _updateTimer.Interval = UpdateRetryIdleMs
                              _updateTimer.Start()
-                             TryApplyUpdate()
+                             If Not TryApplyUpdate() AndAlso tell Then Ui.Info(Nothing, WaitingToInstallText(staged))
+                         ElseIf tell Then
+                             _manualUpdate = False
+                             If finalOutcome = UpdateState.UpToDate Then
+                                 Ui.Info(Nothing, "PrintBill is up to date." & Environment.NewLine & Environment.NewLine & shownStatus)
+                             Else
+                                 Ui.Warn(Nothing, "PrintBill could not be updated." & Environment.NewLine & Environment.NewLine & shownStatus)
+                             End If
                          End If
                      End Sub)
             End Sub)
@@ -443,30 +505,46 @@ Public Class TrayContext
         worker.Start()
     End Sub
 
-    ''' <summary>True when swapping versions would not interrupt anybody.</summary>
+    ''' <summary>
+    ''' True when swapping versions would not interrupt anybody. An update somebody asked for may close
+    ''' the PrintBill windows that are open, but never a print job that is arriving, waiting or being answered.
+    ''' </summary>
     Private Function IsIdleForUpdate() As Boolean
-        If _prompting OrElse _settingsOpen OrElse _waiting.Count > 0 Then Return False
-        If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then Return False
+        If _prompting OrElse _waiting.Count > 0 Then Return False
         If _listener IsNot Nothing AndAlso _listener.IsReceiving Then Return False
+        If _manualUpdate Then Return True
+        If _settingsOpen Then Return False
+        If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then Return False
         Return True
     End Function
 
-    ''' <summary>Swaps in the downloaded version and closes this one, if this is a quiet moment.</summary>
-    Private Sub TryApplyUpdate()
-        If _exiting OrElse _stagedVersion Is Nothing OrElse Not IsIdleForUpdate() Then Return
+    ''' <summary>
+    ''' Swaps in the downloaded version and closes this one, if this is a quiet moment.
+    ''' Returns True when the swap was made (PrintBill is closing), False when it has to wait or failed.
+    ''' </summary>
+    Private Function TryApplyUpdate() As Boolean
+        If _exiting OrElse _stagedVersion Is Nothing OrElse Not IsIdleForUpdate() Then Return False
         Try
             Updater.Apply(Updater.StagedPath)
         Catch ex As Exception
-            _updateStatus = "Version " & _stagedVersion.ToString(3) & " could not be installed: " & ex.Message
+            Dim failed As String = "Version " & _stagedVersion.ToString(3) & " could not be installed: " & ex.Message
+            _updateStatus = failed
             _stagedVersion = Nothing
             _updateTimer.Interval = UpdateCheckEveryMs
             Updater.CleanUp()
-            Return
+            If _manualUpdate Then
+                _manualUpdate = False
+                Ui.Warn(Nothing, failed)
+                ' Reported here; the caller must not add a "waiting" message on top.
+                Return True
+            End If
+            Return False
         End Try
         ' The new version is starting and waits for this one to close. Jobs sent in the next few
         ' seconds wait in the Windows print queue, exactly as when PrintBill is stopped.
         ExitNow()
-    End Sub
+        Return True
+    End Function
 
     ' ------------------------------------------------------------------ exit
 

@@ -53,6 +53,8 @@ Public Class SettingsForm
 
     ''' <summary>True when the user chose Uninstall; the caller removes PrintBill and exits.</summary>
     Public Property UninstallRequested As Boolean
+    ''' <summary>True when the user chose to install a new version now; the caller starts the update once this window has closed.</summary>
+    Public Property UpdateNowRequested As Boolean
 
     ''' <param name="updateStatus">What the last automatic check for updates found ("" when none has run yet).</param>
     Public Sub New(settings As AppSettings, listenerStatus As String, Optional updateStatus As String = "")
@@ -193,7 +195,7 @@ Public Class SettingsForm
 
         ' ----------------------------------------------------- 5. updates
         root.Controls.Add(Ui.MakeLabel("5.  Updates", True))
-        _chkUpdateAuto.Text = "Install new &versions automatically (looks a minute after starting, then every 6 hours)"
+        _chkUpdateAuto.Text = "Install new &versions automatically (looks a minute after starting, then every hour)"
         _chkUpdateAuto.AutoSize = True
         _chkUpdateAuto.Margin = New Padding(17, 3, 3, 3)
         _chkUpdateAuto.Checked = settings.UpdateAuto
@@ -438,12 +440,15 @@ Public Class SettingsForm
         Close()
     End Sub
 
-    ''' <summary>Asks GitHub now, with what is typed in the boxes, and says what it found. Nothing is installed from here.</summary>
+    ''' <summary>
+    ''' Asks GitHub now, with what is typed in the boxes, and says what it found.
+    ''' When a newer version exists it offers to install it straight away.
+    ''' </summary>
     Private Sub OnCheckUpdateClick(sender As Object, e As EventArgs)
         If _checkingUpdate Then Return
         Dim repo As String = _txtUpdateRepo.Text.Trim()
         Dim token As String = _txtUpdateToken.Text.Trim()
-        Dim auto As Boolean = _chkUpdateAuto.Checked
+        Dim sameSource As Boolean = String.Equals(repo, _original.UpdateRepo, StringComparison.OrdinalIgnoreCase) AndAlso token = Updater.Unprotect(_original.UpdateToken)
         _checkingUpdate = True
         _btnCheckUpdate.Enabled = False
         _lblUpdateStatus.ForeColor = SystemColors.ControlText
@@ -451,30 +456,33 @@ Public Class SettingsForm
         Dim worker As New Threading.Thread(
             Sub()
                 Dim found As UpdateCheckResult = Updater.Check(repo, token)
-                Dim text As String = found.Message
-                If found.State = UpdateState.Available Then
-                    If Not Installer.IsRunningInstalledCopy Then
-                        text &= " Updates are installed only into the installed copy: press Install for this user, then start PrintBill from its icon."
-                    ElseIf auto Then
-                        text &= " It installs by itself shortly after you press Save, once no PrintBill window is open."
-                    Else
-                        text &= " Tick the box above and press Save to have it installed."
-                    End If
-                End If
                 Try
-                    BeginInvoke(New Action(
-                        Sub()
-                            _checkingUpdate = False
-                            _btnCheckUpdate.Enabled = True
-                            _lblUpdateStatus.ForeColor = If(found.State = UpdateState.Failed, Color.Firebrick, SystemColors.ControlText)
-                            _lblUpdateStatus.Text = text
-                        End Sub))
+                    BeginInvoke(New Action(Sub() ShowUpdateResult(found, sameSource)))
                 Catch
                     ' The window was closed while GitHub was being asked.
                 End Try
             End Sub)
         worker.IsBackground = True
         worker.Start()
+    End Sub
+
+    Private Sub ShowUpdateResult(found As UpdateCheckResult, sameSource As Boolean)
+        _checkingUpdate = False
+        _btnCheckUpdate.Enabled = True
+        _lblUpdateStatus.ForeColor = If(found.State = UpdateState.Failed, Color.Firebrick, SystemColors.ControlText)
+        _lblUpdateStatus.Text = found.Message
+        If found.State <> UpdateState.Available Then Return
+
+        If Not Installer.IsRunningInstalledCopy Then
+            _lblUpdateStatus.Text &= " Updates go into the installed copy: press Install for this user, then start PrintBill from its icon."
+        ElseIf Not sameSource Then
+            _lblUpdateStatus.Text &= " Press Save first, then check again to install it."
+        ElseIf Ui.Confirm(Me, found.Message & Environment.NewLine & Environment.NewLine &
+                              "Install it now? PrintBill restarts in a few seconds. Anything changed on this page and not saved yet is lost.") Then
+            UpdateNowRequested = True
+            DialogResult = DialogResult.Cancel
+            Close()
+        End If
     End Sub
 
     Private Sub OnOpenFolderClick(sender As Object, e As EventArgs)

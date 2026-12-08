@@ -9,7 +9,7 @@ Imports System.Globalization
 ''' The choices given to "PrintBill.exe /install", which sets a PC up in one go without showing a window:
 '''   /printer:192.168.1.50          the real printer's IP address (add :port when it is not 9100)
 '''   /windowsprinter:Name           or: release through this installed Windows printer instead
-'''   /bw:0.10  /color:0.50          price per page, 0.01 to 1.00
+'''   /bw:0.10  /color:0.25          price per page, 0.01 to 1.00 (a new PC starts at these two)
 '''   /driver:Name                   create the Billing Printer with the same driver as this installed printer
 '''   /queue:Billing Printer         name of the Billing Printer entry
 '''   /port:9101                     port PrintBill listens on
