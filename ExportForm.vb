@@ -37,6 +37,7 @@ Public Class ExportForm
     Private ReadOnly _cboThen As New ComboBox()
     Private ReadOnly _cboThenDir As New ComboBox()
 
+    Private ReadOnly _chkSummary As New CheckBox()
     Private ReadOnly _chkBillingTotals As New CheckBox()
     Private ReadOnly _chkMonthTotals As New CheckBox()
 
@@ -178,6 +179,12 @@ Public Class ExportForm
 
         ' ---------------------------------------------------- also include
         AddHeading(root, "Also include", row)
+        _chkSummary.Text = "A summary sheet with &charts and key numbers"
+        _chkSummary.AutoSize = True
+        _chkSummary.Checked = initial.IncludeSummary
+        _chkSummary.Margin = New Padding(3, 3, 3, 0)
+        root.Controls.Add(_chkSummary, 1, row)
+        row += 1
         _chkBillingTotals.Text = "A sheet of totals by &billing number"
         _chkBillingTotals.AutoSize = True
         _chkBillingTotals.Checked = initial.IncludeBillingTotals
@@ -324,6 +331,7 @@ Public Class ExportForm
         o.SortDescending = _cboSortDir.SelectedIndex = 1
         o.ThenBy = ThenFields(Math.Max(0, _cboThen.SelectedIndex))
         o.ThenDescending = _cboThenDir.SelectedIndex = 1
+        o.IncludeSummary = _chkSummary.Checked
         o.IncludeBillingTotals = _chkBillingTotals.Checked
         o.IncludeMonthTotals = _chkMonthTotals.Checked
         Return o

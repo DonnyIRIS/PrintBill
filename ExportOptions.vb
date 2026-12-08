@@ -45,6 +45,8 @@ Public Class ExportOptions
 
     Public Property IncludeBillingTotals As Boolean = True
     Public Property IncludeMonthTotals As Boolean = True
+    ''' <summary>Put a Summary sheet with key numbers and charts at the front.</summary>
+    Public Property IncludeSummary As Boolean = True
 End Class
 
 ''' <summary>Filters, sorts and lays out jobs for the Excel export.</summary>
@@ -182,7 +184,7 @@ Public NotInheritable Class JobExport
     End Function
 
     ''' <summary>
-    ''' The worksheets for the export: Jobs (with filter and sort arrows on the header row),
+    ''' The worksheets for the export: an optional Summary with charts, Jobs (with filter and sort arrows on the header row),
     ''' optional totals by billing number and by month, and a sheet recording the choices made.
     ''' rows must already be filtered and sorted (see Apply).
     ''' </summary>
@@ -248,6 +250,180 @@ Public NotInheritable Class JobExport
         details.Rows.Add(New Object() {"Color pages", color})
         details.Rows.Add(New Object() {"Total amount", amount.ToString("C2")})
         sheets.Add(details)
+        If o.IncludeSummary Then sheets.Insert(0, BuildSummary(rows, o, exportedAt))
         Return sheets
+    End Function
+
+    ' ---------------------------------------------------------------- summary
+
+    Private Const Navy As String = "1F3A5F"
+    Private Const Gold As String = "C9A227"
+    Private Const Gray As String = "8C8C8C"
+
+    Private Shared Function Styled(value As Object, style As String) As XlsxStyled
+        Return New XlsxStyled(value, style)
+    End Function
+
+    ''' <summary>
+    ''' The first sheet of the export: key numbers on the left, four charts on the right, and
+    ''' below them the small tables the charts are drawn from.
+    ''' rows must already be filtered (see Apply).
+    ''' </summary>
+    Public Shared Function BuildSummary(rows As IList(Of JobRecord), o As ExportOptions, exportedAt As DateTime) As XlsxSheet
+        Dim sheet As New XlsxSheet() With {
+            .Name = "Summary", .FreeForm = True, .ShowGridLines = False, .PrintFitToWidth = True,
+            .Widths = New Double() {30, 20, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13}}
+        Dim r As List(Of Object()) = sheet.Rows
+
+        ' ---- totals
+        Dim bwPages As Integer = 0
+        Dim colorPages As Integer = 0
+        Dim bwAmount As Decimal = 0
+        Dim colorAmount As Decimal = 0
+        Dim firstJob As DateTime = DateTime.MaxValue
+        Dim lastJob As DateTime = DateTime.MinValue
+        For Each job In rows
+            If job.IsColor Then
+                colorPages += job.Pages
+                colorAmount += job.Total
+            Else
+                bwPages += job.Pages
+                bwAmount += job.Total
+            End If
+            If job.PrintedAt < firstJob Then firstJob = job.PrintedAt
+            If job.PrintedAt > lastJob Then lastJob = job.PrintedAt
+        Next
+        Dim totalPages As Integer = bwPages + colorPages
+        Dim totalAmount As Decimal = bwAmount + colorAmount
+
+        Dim byBilling As List(Of BillingSummary) = Store.Summarize(rows)
+        byBilling.Sort(Function(a, b)
+                           Dim c As Integer = b.Amount.CompareTo(a.Amount)
+                           If c <> 0 Then Return c
+                           Return NaturalCompare(a.BillingNumber, b.BillingNumber)
+                       End Function)
+        Dim byMonth As List(Of MonthSummary) = Store.SummarizeByMonth(rows)
+        byMonth.Reverse()   ' oldest first, so the charts read left to right
+
+        ' ---- heading
+        Dim described As List(Of KeyValuePair(Of String, String)) = Describe(o)
+        Dim parts As New List(Of String)()
+        For Each pair In described
+            If pair.Key = "Dates" Then parts.Add(pair.Value)
+            If pair.Key = "Billing numbers" Then parts.Add(If(pair.Value = "All", "All billing numbers", "Billing numbers: " & pair.Value))
+            If pair.Key = "Printed in" AndAlso o.TypeFilter <> ExportTypeFilter.All Then parts.Add(pair.Value)
+            If pair.Key = "User" AndAlso pair.Value <> "All" Then parts.Add("User: " & pair.Value)
+            If pair.Key = "Text contains" AndAlso Not String.IsNullOrWhiteSpace(o.SearchText) Then parts.Add("Text: " & pair.Value)
+        Next
+        parts.Add("Exported " & exportedAt.ToString("g"))
+
+        r.Add(New Object() {Styled("PrintBill summary", "title")})                 ' row 1
+        r.Add(New Object() {Styled(String.Join("   |   ", parts), "subtitle")})    ' row 2
+        r.Add(Nothing)                                                        ' row 3
+        r.Add(New Object() {Styled("Key numbers", "section")})                     ' row 4
+
+        ' ---- key numbers (rows 5 onward)
+        r.Add(New Object() {"Jobs", Styled(rows.Count, "valueint")})
+        r.Add(New Object() {"Pages", Styled(totalPages, "valueint")})
+        r.Add(New Object() {"Black & White pages", Styled(bwPages, "valueint")})
+        r.Add(New Object() {"Color pages", Styled(colorPages, "valueint")})
+        r.Add(New Object() {"Color share of pages", Styled(If(totalPages > 0, CDbl(colorPages) / totalPages, 0.0R), "valuepercent")})
+        r.Add(New Object() {"Amount to bill", Styled(totalAmount, "valuemoney")})
+        r.Add(New Object() {"Black & White amount", Styled(bwAmount, "valuemoney")})
+        r.Add(New Object() {"Color amount", Styled(colorAmount, "valuemoney")})
+        r.Add(New Object() {"Average pages per job", Styled(If(rows.Count > 0, Math.Round(CDbl(totalPages) / rows.Count, 1), 0.0R), "valuedecimal")})
+        r.Add(New Object() {"Average amount per job", Styled(If(rows.Count > 0, Math.Round(totalAmount / rows.Count, 2), 0D), "valuemoney")})
+        r.Add(New Object() {"Billing numbers", Styled(byBilling.Count, "valueint")})
+        r.Add(New Object() {"Top billing number", Styled(If(byBilling.Count > 0, byBilling(0).BillingNumber & "  (" & byBilling(0).Amount.ToString("C2") & ")", "-"), "value")})
+        Dim busiest As MonthSummary = Nothing
+        For Each m In byMonth
+            If busiest Is Nothing OrElse m.Jobs > busiest.Jobs Then busiest = m
+        Next
+        r.Add(New Object() {"Busiest month", Styled(If(busiest IsNot Nothing, busiest.Month.ToString("MMMM yyyy") & "  (" & busiest.Jobs.ToString("N0") & If(busiest.Jobs = 1, " job)", " jobs)"), "-"), "value")})
+        r.Add(New Object() {"First job", Styled(If(rows.Count > 0, firstJob.ToString("d"), "-"), "value")})
+        r.Add(New Object() {"Last job", Styled(If(rows.Count > 0, lastJob.ToString("d"), "-"), "value")})
+
+        ' ---- leave room for the charts, which sit to the right of the key numbers (rows 4 to 39)
+        Do While r.Count < 40
+            r.Add(Nothing)
+        Loop
+
+        r.Add(New Object() {Styled("Numbers behind the charts", "section")})       ' row 41
+        r.Add(Nothing)
+
+        ' ---- table 1: billing numbers by amount (top 10, the rest rolled up)
+        Const TopCount As Integer = 10
+        r.Add(New Object() {Styled("Billing number", "header"), Styled("Amount", "header"), Styled("Jobs", "header"), Styled("B&W pages", "header"), Styled("Color pages", "header")})
+        Dim billingFirst As Integer = r.Count + 1
+        Dim shown As Integer = Math.Min(TopCount, byBilling.Count)
+        For i As Integer = 0 To shown - 1
+            Dim b As BillingSummary = byBilling(i)
+            r.Add(New Object() {b.BillingNumber, Styled(b.Amount, "money"), Styled(b.Jobs, "int"), Styled(b.BwPages, "int"), Styled(b.ColorPages, "int")})
+        Next
+        Dim billingLast As Integer = r.Count
+        If byBilling.Count > TopCount Then
+            Dim rest As New BillingSummary()
+            For i As Integer = TopCount To byBilling.Count - 1
+                rest.Jobs += byBilling(i).Jobs
+                rest.BwPages += byBilling(i).BwPages
+                rest.ColorPages += byBilling(i).ColorPages
+                rest.BwAmount += byBilling(i).BwAmount
+                rest.ColorAmount += byBilling(i).ColorAmount
+            Next
+            r.Add(New Object() {"All others (" & (byBilling.Count - TopCount).ToString() & ")", Styled(rest.Amount, "money"), Styled(rest.Jobs, "int"), Styled(rest.BwPages, "int"), Styled(rest.ColorPages, "int")})
+        End If
+        r.Add(Nothing)
+
+        ' ---- table 2: by month
+        r.Add(New Object() {Styled("Month", "header"), Styled("B&W pages", "header"), Styled("Color pages", "header"), Styled("B&W amount", "header"), Styled("Color amount", "header"), Styled("Total", "header")})
+        Dim monthFirst As Integer = r.Count + 1
+        For Each m In byMonth
+            r.Add(New Object() {m.Month.ToString("MMM yyyy"), Styled(m.BwPages, "int"), Styled(m.ColorPages, "int"), Styled(m.BwAmount, "money"), Styled(m.ColorAmount, "money"), Styled(m.Amount, "money")})
+        Next
+        Dim monthLast As Integer = r.Count
+        r.Add(Nothing)
+
+        ' ---- table 3: by type
+        r.Add(New Object() {Styled("Type", "header"), Styled("Pages", "header"), Styled("Amount", "header")})
+        Dim typeFirst As Integer = r.Count + 1
+        r.Add(New Object() {"Black & White", Styled(bwPages, "int"), Styled(bwAmount, "money")})
+        r.Add(New Object() {"Color", Styled(colorPages, "int"), Styled(colorAmount, "money")})
+        Dim typeLast As Integer = r.Count
+
+        ' ---- charts (nothing to draw for an empty export)
+        If rows.Count = 0 OrElse shown = 0 OrElse byMonth.Count = 0 Then Return sheet
+        Dim money As String = XlsxWriter.MoneyFormat(2)
+
+        Dim amountByBilling As New XlsxChart() With {
+            .Kind = "column", .Title = "Amount by billing number" & If(byBilling.Count > TopCount, " (top " & TopCount.ToString() & ")", ""),
+            .CategoryColumn = 0, .FirstRow = billingFirst, .LastRow = billingLast, .ValueFormat = money, .ShowValues = True,
+            .FromColumn = 3, .FromRow = 3, .ToColumn = 9, .ToRow = 20}
+        amountByBilling.Series.Add(New XlsxChartSeries() With {.Name = "Amount", .ValueColumn = 1, .Color = Navy})
+        sheet.Charts.Add(amountByBilling)
+
+        Dim pagesByType As New XlsxChart() With {
+            .Kind = "doughnut", .Title = "Pages: Black & White vs Color",
+            .CategoryColumn = 0, .FirstRow = typeFirst, .LastRow = typeLast, .PointColors = New String() {Gray, Gold},
+            .FromColumn = 9, .FromRow = 3, .ToColumn = 14, .ToRow = 20}
+        pagesByType.Series.Add(New XlsxChartSeries() With {.Name = "Pages", .ValueColumn = 1})
+        sheet.Charts.Add(pagesByType)
+
+        Dim amountByMonth As New XlsxChart() With {
+            .Kind = "stacked", .Title = "Amount by month",
+            .CategoryColumn = 0, .FirstRow = monthFirst, .LastRow = monthLast, .ValueFormat = money,
+            .FromColumn = 3, .FromRow = 21, .ToColumn = 9, .ToRow = 38}
+        amountByMonth.Series.Add(New XlsxChartSeries() With {.Name = "Black & White", .ValueColumn = 3, .Color = Gray})
+        amountByMonth.Series.Add(New XlsxChartSeries() With {.Name = "Color", .ValueColumn = 4, .Color = Gold})
+        sheet.Charts.Add(amountByMonth)
+
+        Dim pagesByMonth As New XlsxChart() With {
+            .Kind = "stacked", .Title = "Pages by month",
+            .CategoryColumn = 0, .FirstRow = monthFirst, .LastRow = monthLast, .ValueFormat = "#,##0",
+            .FromColumn = 9, .FromRow = 21, .ToColumn = 14, .ToRow = 38}
+        pagesByMonth.Series.Add(New XlsxChartSeries() With {.Name = "Black & White", .ValueColumn = 1, .Color = Gray})
+        pagesByMonth.Series.Add(New XlsxChartSeries() With {.Name = "Color", .ValueColumn = 2, .Color = Gold})
+        sheet.Charts.Add(pagesByMonth)
+
+        Return sheet
     End Function
 End Class

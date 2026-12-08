@@ -21,6 +21,10 @@ Public Module Tests
     Private _tmp As String
 
     Public Function Main(args As String()) As Integer
+        ' Run as a US English PC would, wherever the tests happen to run.
+        Dim us As New Globalization.CultureInfo("en-US")
+        Globalization.CultureInfo.DefaultThreadCurrentCulture = us
+        Globalization.CultureInfo.CurrentCulture = us
         _tmp = Path.Combine(Path.GetTempPath(), "printbill-tests-" & Guid.NewGuid().ToString("N"))
         Directory.CreateDirectory(_tmp)
         Dim samples As String = If(args.Length > 0, args(0), "")
@@ -42,6 +46,7 @@ Public Module Tests
         Run("windows page count", AddressOf TestWindowsCount)
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
+        Run("export summary and charts", AddressOf TestExportSummary)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
@@ -779,7 +784,7 @@ Public Module Tests
         CheckEq(Ids(JobExport.Apply(rows, o)), "5,3,6,1,2,4", "sort: user, then pages smallest first")
 
         ' Sheets.
-        o = New ExportOptions()
+        o = New ExportOptions() With {.IncludeSummary = False}
         Dim sorted As List(Of JobRecord) = JobExport.Apply(rows, o)
         Dim sheets As List(Of XlsxSheet) = JobExport.BuildSheets(sorted, o, New DateTime(2026, 12, 7, 20, 0, 0))
         CheckEq(String.Join("|", sheets.Select(Function(s) s.Name)), "Jobs|By billing number|By month|Export details", "sheets: all four")
@@ -795,7 +800,7 @@ Public Module Tests
         CheckEq(details("Jobs"), "6", "details: job count")
         CheckEq(details("Total amount"), 6.3D.ToString("C2"), "details: total amount, shown as money")
 
-        o = New ExportOptions() With {.IncludeBillingTotals = False, .IncludeMonthTotals = False, .TypeFilter = ExportTypeFilter.ColorOnly}
+        o = New ExportOptions() With {.IncludeSummary = False, .IncludeBillingTotals = False, .IncludeMonthTotals = False, .TypeFilter = ExportTypeFilter.ColorOnly}
         o.BillingNumbers.Add("1001")
         sorted = JobExport.Apply(rows, o)
         sheets = JobExport.BuildSheets(sorted, o, DateTime.Now)
@@ -961,5 +966,147 @@ Public Module Tests
         CheckEq(both.PageSource, "counted from the print data (PCL 6); Windows reported 4", "both numbers shown when they differ")
         Dim same As New HeldJob() With {.WindowsPages = 2, .WindowsCopies = 1, .Analysis = New JobAnalysis() With {.Language = "PCL 6", .Pages = 2}}
         CheckEq(same.PageSource, "counted from the print data (PCL 6)", "only one number shown when they agree")
+    End Sub
+    ' ------------------------------------------------- export summary and charts
+
+    ''' <summary>About 220 made-up jobs over four months and fourteen billing numbers.</summary>
+    Private Function SampleJobs() As List(Of JobRecord)
+        Dim rnd As New Random(2026)
+        Dim numbers() As String = {"1001", "1002", "1010", "1024", "2002-A", "2015", "2040", "3310", "3325", "4100", "4175", "5008", "INTERNAL", "9001"}
+        Dim weights() As Integer = {30, 8, 14, 5, 20, 6, 9, 26, 4, 11, 7, 3, 16, 2}
+        Dim docs() As String = {"Engagement letter.docx", "Exhibits A-F.pdf", "Deposition notes.pdf", "Invoice.xlsx", "Draft agreement v3.docx", "Court filing.pdf", "Client correspondence.docx", "Closing binder.pdf"}
+        Dim users() As String = {"alex", "pat", "sam"}
+        Dim totalWeight As Integer = weights.Sum()
+        Dim jobs As New List(Of JobRecord)()
+        For i As Integer = 1 To 220
+            Dim pick As Integer = rnd.Next(totalWeight)
+            Dim index As Integer = 0
+            Do While pick >= weights(index)
+                pick -= weights(index)
+                index += 1
+            Loop
+            Dim color As Boolean = rnd.Next(100) < 30
+            Dim pages As Integer = If(rnd.Next(10) = 0, rnd.Next(40, 160), rnd.Next(1, 28))
+            Dim price As Decimal = If(color, 0.5D, 0.1D)
+            Dim printed As DateTime = New DateTime(2026, 9, 1).AddDays(rnd.Next(0, 98)).AddHours(rnd.Next(8, 18)).AddMinutes(rnd.Next(0, 60))
+            Dim job As JobRecord = MakeJob(numbers(index), pages, color, price, printed, docs(rnd.Next(docs.Length)))
+            job.Id = i
+            job.UserName = users(rnd.Next(users.Length))
+            job.Computer = "FRONTDESK"
+            job.Printer = "192.168.1.50:9100"
+            jobs.Add(job)
+        Next
+        Return jobs
+    End Function
+
+    Private Function SummaryValue(sheet As XlsxSheet, label As String) As Object
+        For Each row In sheet.Rows
+            If row IsNot Nothing AndAlso row.Length >= 2 AndAlso TypeOf row(0) Is String AndAlso CStr(row(0)) = label Then
+                Return DirectCast(row(1), XlsxStyled).Value
+            End If
+        Next
+        Return Nothing
+    End Function
+
+    Private Function CellOf(sheet As XlsxSheet, excelRow As Integer, col As Integer) As Object
+        Dim v As Object = sheet.Rows(excelRow - 1)(col)
+        Dim styled As XlsxStyled = TryCast(v, XlsxStyled)
+        Return If(styled IsNot Nothing, styled.Value, v)
+    End Function
+
+    Private Sub TestExportSummary()
+        Dim jobs As List(Of JobRecord) = SampleJobs()
+        Dim o As New ExportOptions()
+        Dim rows As List(Of JobRecord) = JobExport.Apply(jobs, o)
+        Dim sheets As List(Of XlsxSheet) = JobExport.BuildSheets(rows, o, New DateTime(2026, 12, 7, 21, 40, 0))
+        CheckEq(String.Join("|", sheets.Select(Function(s) s.Name)), "Summary|Jobs|By billing number|By month|Export details", "summary: it is the first sheet")
+        Dim summary As XlsxSheet = sheets(0)
+
+        ' Key numbers agree with the jobs themselves.
+        Dim bw As Integer = jobs.Where(Function(j) Not j.IsColor).Sum(Function(j) j.Pages)
+        Dim col As Integer = jobs.Where(Function(j) j.IsColor).Sum(Function(j) j.Pages)
+        Dim amount As Decimal = jobs.Sum(Function(j) j.Total)
+        CheckEq(CInt(SummaryValue(summary, "Jobs")), 220, "summary: jobs")
+        CheckEq(CInt(SummaryValue(summary, "Pages")), bw + col, "summary: pages")
+        CheckEq(CInt(SummaryValue(summary, "Black & White pages")), bw, "summary: B&W pages")
+        CheckEq(CInt(SummaryValue(summary, "Color pages")), col, "summary: color pages")
+        CheckEq(CDec(SummaryValue(summary, "Amount to bill")), amount, "summary: amount to bill")
+        CheckEq(CDec(SummaryValue(summary, "Black & White amount")) + CDec(SummaryValue(summary, "Color amount")), amount, "summary: B&W + color amounts add up")
+        Check(Math.Abs(CDbl(SummaryValue(summary, "Color share of pages")) - col / CDbl(bw + col)) < 0.000001, "summary: color share")
+        CheckEq(CInt(SummaryValue(summary, "Billing numbers")), 14, "summary: number of billing numbers")
+        CheckEq(CDec(SummaryValue(summary, "Average amount per job")), Math.Round(amount / 220, 2), "summary: average amount per job")
+
+        ' Four charts, each pointing at the cells that hold its numbers.
+        CheckEq(summary.Charts.Count, 4, "summary: four charts")
+        Dim byBilling As XlsxChart = summary.Charts(0)
+        CheckEq(byBilling.LastRow - byBilling.FirstRow + 1, 10, "chart 1: top 10 billing numbers")
+        Dim best As BillingSummary = Store.Summarize(jobs).OrderByDescending(Function(x) x.Amount).First()
+        CheckEq(CStr(CellOf(summary, byBilling.FirstRow, 0)), best.BillingNumber, "chart 1: starts with the biggest billing number")
+        CheckEq(CDec(CellOf(summary, byBilling.FirstRow, 1)), best.Amount, "chart 1: with its amount")
+        Dim descending As Boolean = True
+        For rr As Integer = byBilling.FirstRow + 1 To byBilling.LastRow
+            If CDec(CellOf(summary, rr, 1)) > CDec(CellOf(summary, rr - 1, 1)) Then descending = False
+        Next
+        Check(descending, "chart 1: amounts run from largest to smallest")
+        Check(CStr(CellOf(summary, byBilling.LastRow + 1, 0)).StartsWith("All others (4)"), "table 1: the other 4 billing numbers are rolled up")
+        Dim tableTotal As Decimal = 0
+        For rr As Integer = byBilling.FirstRow To byBilling.LastRow + 1
+            tableTotal += CDec(CellOf(summary, rr, 1))
+        Next
+        CheckEq(tableTotal, amount, "table 1: top 10 plus the rest equals the total")
+
+        Dim byType As XlsxChart = summary.Charts(1)
+        CheckEq(byType.Kind, "doughnut", "chart 2: doughnut")
+        CheckEq(CStr(CellOf(summary, byType.FirstRow, 0)) & "/" & CStr(CellOf(summary, byType.LastRow, 0)), "Black & White/Color", "chart 2: the two types")
+        CheckEq(CInt(CellOf(summary, byType.FirstRow, 1)) + CInt(CellOf(summary, byType.LastRow, 1)), bw + col, "chart 2: pages add up")
+
+        Dim byMonth As XlsxChart = summary.Charts(2)
+        CheckEq(byMonth.LastRow - byMonth.FirstRow + 1, 4, "chart 3: four months")
+        CheckEq(CStr(CellOf(summary, byMonth.FirstRow, 0)), New Date(2026, 9, 1).ToString("MMM yyyy"), "chart 3: oldest month first")
+        CheckEq(CStr(CellOf(summary, byMonth.LastRow, 0)), New Date(2026, 12, 1).ToString("MMM yyyy"), "chart 3: newest month last")
+        Dim monthTotal As Decimal = 0
+        For rr As Integer = byMonth.FirstRow To byMonth.LastRow
+            monthTotal += CDec(CellOf(summary, rr, 5))
+        Next
+        CheckEq(monthTotal, amount, "chart 3: months add up to the total")
+        CheckEq(summary.Charts(3).FirstRow, byMonth.FirstRow, "chart 4: drawn from the same month rows")
+        For Each ch In summary.Charts
+            Check(ch.FromRow >= 3 AndAlso ch.ToRow <= 39 AndAlso ch.FromColumn >= 3, "chart '" & ch.Title & "' sits beside the key numbers, above the tables")
+        Next
+
+        ' The workbook file: every part present and well-formed.
+        Dim path As String = IO.Path.Combine(_tmp, "example-report.xlsx")
+        XlsxWriter.Write(path, sheets)
+        Using zip As IO.Compression.ZipArchive = IO.Compression.ZipFile.OpenRead(path)
+            Dim names As List(Of String) = zip.Entries.Select(Function(e) e.FullName).ToList()
+            For Each needed In {"xl/charts/chart1.xml", "xl/charts/chart2.xml", "xl/charts/chart3.xml", "xl/charts/chart4.xml",
+                                "xl/drawings/drawing1.xml", "xl/drawings/_rels/drawing1.xml.rels", "xl/worksheets/_rels/sheet1.xml.rels"}
+                Check(names.Contains(needed), "workbook contains " & needed)
+            Next
+            Dim wellFormed As Boolean = True
+            For Each entry In zip.Entries
+                Try
+                    Using s As Stream = entry.Open()
+                        System.Xml.Linq.XDocument.Load(s)
+                    End Using
+                Catch ex As Exception
+                    wellFormed = False
+                    Console.WriteLine("  not well-formed: " & entry.FullName & " - " & ex.Message)
+                End Try
+            Next
+            Check(wellFormed, "every part of the workbook is well-formed XML")
+        End Using
+
+        ' Options: no summary, a one-job export, and an empty export.
+        Dim noSummary As List(Of XlsxSheet) = JobExport.BuildSheets(rows, New ExportOptions() With {.IncludeSummary = False}, DateTime.Now)
+        CheckEq(noSummary(0).Name, "Jobs", "summary can be left out")
+        Dim one As List(Of JobRecord) = jobs.Take(1).ToList()
+        Dim oneJob As XlsxSheet = JobExport.BuildSummary(one, New ExportOptions(), DateTime.Now)
+        CheckEq(oneJob.Charts.Count, 4, "a one-job export still gets its charts")
+        CheckEq(oneJob.Charts(0).LastRow, oneJob.Charts(0).FirstRow, "one job: one billing number in chart 1")
+        XlsxWriter.Write(IO.Path.Combine(_tmp, "example-one-job.xlsx"), JobExport.BuildSheets(one, New ExportOptions(), DateTime.Now))
+        Dim empty As XlsxSheet = JobExport.BuildSummary(New List(Of JobRecord)(), New ExportOptions(), DateTime.Now)
+        CheckEq(empty.Charts.Count, 0, "an empty export has no charts")
+        CheckEq(CInt(SummaryValue(empty, "Jobs")), 0, "an empty export shows zero jobs")
     End Sub
 End Module

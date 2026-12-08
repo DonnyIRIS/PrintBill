@@ -1,4 +1,4 @@
-# PrintBill v1.4.0
+# PrintBill v1.5.0
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -59,11 +59,16 @@ Press **Export to Excel** in the Print Log. The options start from whatever the 
 3. **Printed in:** Black & White and Color, Black & White only, or Color only.
 4. **User** and **Text contains** (billing number, document or user).
 5. **Sort by** and **Then by:** date, billing number, document, pages, type, price per page, total or user, ascending or descending. Billing numbers sort as numbers where they are numbers (200 before 1001).
-6. **Also include:** a sheet of totals by billing number and a sheet of totals by month.
+6. **Also include:** a summary sheet with charts and key numbers, a sheet of totals by billing number, and a sheet of totals by month.
 
 The line at the bottom shows how many jobs, pages and dollars will be exported before you press **Export**.
 
-The workbook has a **Jobs** sheet with Excel's own filter and sort arrows on the header row, the totals sheets you chose, and an **Export details** sheet recording the choices made.
+The workbook has:
+
+- **Summary** (first sheet): key numbers (jobs, pages, color share, amount to bill, averages, top billing number, busiest month) and four Excel charts: amount by billing number, Black & White vs Color pages, amount by month, and pages by month. The small tables the charts are drawn from are underneath. It prints landscape on one page width.
+- **Jobs**, with Excel's own filter and sort arrows on the header row.
+- The totals sheets you chose.
+- **Export details**, recording the choices made.
 
 ## Stopping PrintBill
 
