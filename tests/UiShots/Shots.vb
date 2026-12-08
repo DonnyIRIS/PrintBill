@@ -9,6 +9,10 @@ Public Module Shots
     <STAThread>
     Public Sub Main(args As String())
         Application.EnableVisualStyles()
+        ' Show money and dates as a US English PC would, wherever this runs.
+        Dim us As New Globalization.CultureInfo("en-US")
+        Globalization.CultureInfo.DefaultThreadCurrentCulture = us
+        Threading.Thread.CurrentThread.CurrentCulture = us
         Dim what As String = args(0)
         Dim dbPath As String = args(1)
         Using s As New Store(dbPath)
