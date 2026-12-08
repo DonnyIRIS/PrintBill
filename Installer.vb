@@ -42,6 +42,13 @@ Public NotInheritable Class AppPaths
     ''' A short text note about the most recent job: what kind of print data it was and where the
     ''' page count came from. Contains the document name but none of the document itself.
     ''' </summary>
+    ''' <summary>Where a new version's start-up test leaves the reason when it fails.</summary>
+    Public Shared ReadOnly Property SelfTestErrorPath As String
+        Get
+            Return Path.Combine(DataDir, "selftest-error.txt")
+        End Get
+    End Property
+
     Public Shared ReadOnly Property LastJobInfoPath As String
         Get
             Return Path.Combine(DataDir, "last-job-info.txt")

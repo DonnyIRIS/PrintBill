@@ -291,6 +291,7 @@ Public NotInheritable Class Updater
     ''' </summary>
     Public Shared Function SelfTest(stagedPath As String) As String
         Try
+            TryDelete(AppPaths.SelfTestErrorPath)
             Dim psi As New ProcessStartInfo(stagedPath, "/selftest") With {
                 .UseShellExecute = False, .CreateNoWindow = True, .WorkingDirectory = Path.GetDirectoryName(stagedPath)}
             Using p As Process = Process.Start(psi)
@@ -301,7 +302,16 @@ Public NotInheritable Class Updater
                     End Try
                     Return "the new version did not finish its start-up test"
                 End If
-                If p.ExitCode <> 0 Then Return "the new version failed its start-up test (code " & p.ExitCode.ToString() & ")"
+                If p.ExitCode <> 0 Then
+                    Dim reason As String = ""
+                    Try
+                        If File.Exists(AppPaths.SelfTestErrorPath) Then reason = File.ReadAllText(AppPaths.SelfTestErrorPath).Trim()
+                    Catch
+                    End Try
+                    TryDelete(AppPaths.SelfTestErrorPath)
+                    If reason.Length > 200 Then reason = reason.Substring(0, 200)
+                    Return "the new version failed its start-up test (code " & p.ExitCode.ToString() & If(reason.Length > 0, ": " & reason, "") & ")"
+                End If
             End Using
             Return ""
         Catch ex As Exception

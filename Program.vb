@@ -36,11 +36,17 @@ Public Module Program
         ' Exit code 0 = fine. Nothing is shown and nothing is changed.
         If args.Any(Function(a) String.Equals(a, "/selftest", StringComparison.OrdinalIgnoreCase)) Then
             Try
+                IO.Directory.CreateDirectory(AppPaths.DataDir)
                 Using probe As New Store(AppPaths.DatabasePath)
                     probe.LoadSettings()
                 End Using
                 Environment.ExitCode = 0
-            Catch
+            Catch ex As Exception
+                ' Leave the reason where the running copy can pick it up.
+                Try
+                    IO.File.WriteAllText(AppPaths.SelfTestErrorPath, ex.GetType().Name & ": " & ex.Message)
+                Catch
+                End Try
                 Environment.ExitCode = 3
             End Try
             Return

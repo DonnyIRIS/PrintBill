@@ -1,4 +1,4 @@
-# PrintBill v1.6.0
+# PrintBill v1.7
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -11,11 +11,12 @@ By Don Coulson.
 3. PrintBill holds the job, asks for the **billing number** and **Black & White or Color**, then sends the job to the real printer unchanged.
 4. The job is written to a database on that PC: date, billing number, document, pages, type, price per page, total.
 
-## Build
+## Get the program
 
-1. Open `PrintBill.sln` in Visual Studio.
-2. Set the configuration to **Release** and build.
-3. The program is the single file `bin\Release\net48\PrintBill.exe`. It needs Windows 10 or 11 and nothing else.
+The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and nothing else.
+
+- **Ready-made:** download `PrintBill.exe` from the newest entry under **Releases** of the GitHub repository (`DonnyIRIS/PrintBill`). Every change pushed to the repository is built and published there automatically.
+- **Build it yourself:** open `PrintBill.sln` in Visual Studio, choose **Release** and build. The file is `bin\Release\net48\PrintBill.exe`.
 
 ## Set up a PC
 
@@ -26,9 +27,10 @@ By Don Coulson.
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
 4. Under **3. Price per page**, enter the Black & White and Color prices. Each can be from $0.01 to $1.00 per page, in whole cents.
 5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
-6. Press **Save**.
-7. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.
-8. Remove or rename the direct printer entry so people cannot print around PrintBill. (If jobs are released through an installed Windows printer, that entry has to stay.)
+6. Under **5. Updates**, leave **Install new versions automatically** ticked. While the repository is private, paste an access token (see Updates below).
+7. Press **Save**.
+8. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.
+9. Remove or rename the direct printer entry so people cannot print around PrintBill. (If jobs are released through an installed Windows printer, that entry has to stay.)
 
 To script step 3 on many PCs, use **Copy setup commands** and run the copied PowerShell as administrator.
 
@@ -97,6 +99,47 @@ While it is stopped, anything sent to Billing Printer waits in the Windows print
 
 To start it again, use the **PrintBill Log** icon. It also starts at the next sign-in if that is turned on in Settings.
 
+## Updates
+
+PrintBill keeps itself up to date from the GitHub repository.
+
+**How a change reaches every PC**
+
+1. A change is pushed to the `main` branch of `DonnyIRIS/PrintBill`.
+2. GitHub runs the tests, builds `PrintBill.exe` on Windows and publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about two minutes.
+3. Each installed PrintBill looks at the newest release a minute after it starts and then every 6 hours. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
+
+**Version numbers**
+
+Releases are numbered `major.minor.run`, for example 1.7.12: `major.minor` comes from `<Version>` in `PrintBill.vbproj`, and the last number goes up by itself with every push. To start a new series, change `<Version>` to, say, `1.8.0`. Changes to `.md` files and `docs/` alone do not make a release.
+
+**Private repository: the access token**
+
+GitHub only lets signed-in callers see the releases of a private repository, so each PC needs a token once:
+
+1. On GitHub: **Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token**.
+2. Repository access: **Only select repositories** > `PrintBill`. Permissions: **Contents: Read-only**. Nothing else.
+3. In PrintBill **Settings > 5. Updates**, paste it into **Access token** and press **Save**.
+
+The token is stored encrypted for that Windows user and is sent only to `api.github.com`. When it expires, updates stop and Settings says the token was not accepted; make a new one. If the repository is made public, no token is needed at all.
+
+**What is checked before a new version is used**
+
+- The download address must be a release file of the configured repository on `api.github.com`.
+- The file must have the size and SHA-256 checksum GitHub reports for it.
+- It must be PrintBill, in exactly the version the release names, and newer than the running one. An older or equal version is never installed.
+- It is started once in a test mode and must be able to open this PC's database.
+
+If any check fails, nothing changes and Settings shows the reason next to **Check for updates now**.
+
+**Things to know**
+
+- Only the installed copy (after **Install for this user**) updates itself. A copy run from a build folder does not.
+- **Check for updates now** only looks and reports; installing happens by itself shortly after Settings is saved and closed.
+- Untick **Install new versions automatically** to stop updates on a PC.
+- The swap takes a few seconds. Jobs sent in that moment wait in the Windows print queue and go through when the new version is up.
+- Settings, the print log and held jobs are not touched by an update.
+
 ## Where things are kept
 
 | What | Where |
@@ -126,6 +169,8 @@ Each Windows user on each PC has their own database, and client names are part o
 ## Repository layout
 
 - Root: the Visual Studio solution and all program source files.
-- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release and Excel export (run on .NET 8, not part of the solution).
-- `tests/UiShots`: shows each window on its own for visual checks.
+- `.github/workflows/release.yml`: tests, builds and publishes a release on every push to `main`.
+- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export and the update rules (run on .NET 8, not part of the solution).
+- `tests/samples`: small print jobs in several printer languages, used by the tests.
+- `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.
 - `docs/`: design and build plan.

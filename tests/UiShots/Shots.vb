@@ -62,6 +62,34 @@ Public Module Shots
                                                host.Close()
                                            End Sub
                     Application.Run(host)
+                Case "upd"
+                    ' upd <db> <apiBase> <repo> <token> <destination or -> [apply]: runs the self-update steps against a stand-in server.
+                    Dim apiBase As String = args(2)
+                    Dim repo As String = args(3)
+                    Dim token As String = If(args(4) = "-", "", args(4))
+                    Dim found As UpdateCheckResult = Updater.Check(repo, token, apiBase)
+                    Console.WriteLine("CHECK " & found.State.ToString() & " | " & found.Message)
+                    If found.State = UpdateState.Available AndAlso args(5) <> "-" Then
+                        Try
+                            Updater.Download(found, repo, token, args(5), apiBase)
+                            Console.WriteLine("DOWNLOAD ok " & New FileInfo(args(5)).Length.ToString())
+                            If args.Length > 6 AndAlso args(6) = "apply" Then
+                                Dim problem As String = Updater.SelfTest(args(5))
+                                Console.WriteLine("SELFTEST " & If(problem.Length = 0, "ok", problem))
+                                If problem.Length = 0 Then
+                                    Updater.Apply(args(5))
+                                    Console.WriteLine("APPLY ok")
+                                End If
+                            End If
+                        Catch ex As Exception
+                            Console.WriteLine("DOWNLOAD failed | " & ex.GetType().Name & " | " & ex.Message)
+                        End Try
+                        Console.WriteLine("LEFTOVER part=" & File.Exists(args(5) & ".part").ToString() & " file=" & File.Exists(args(5)).ToString())
+                    End If
+                Case "protect"
+                    Dim stored As String = Updater.Protect("github_pat_example")
+                    Console.WriteLine("PROTECT differs=" & (stored <> "github_pat_example").ToString() & " roundtrip=" & (Updater.Unprotect(stored) = "github_pat_example").ToString() &
+                                      " empty=[" & Updater.Protect("  ") & "] garbage=[" & Updater.Unprotect("not base64!") & "]")
                 Case "export"
                     Dim start As New ExportOptions() With {.FromDate = New Date(2026, 12, 1), .ToDate = New Date(2026, 12, 31)}
                     start.BillingNumbers.Add("1001")

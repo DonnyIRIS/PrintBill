@@ -214,8 +214,8 @@ Public Class SettingsForm
         updateRow.Margin = New Padding(14, 0, 0, 0)
         root.Controls.Add(updateRow)
         Dim tokenHint As Label = Ui.MakeHint(
-            "New versions come from the Releases of this repository. The token is needed only while the repository is private: " &
-            "a fine-grained token with read-only Contents access to that one repository. It is stored encrypted for this Windows user.", WrapWidth)
+            "New versions come from this repository's Releases. A token is needed only while the repository is private " &
+            "(fine-grained, read-only Contents on that one repository); it is stored encrypted for this Windows user.", WrapWidth)
         tokenHint.Margin = New Padding(17, 2, 3, 4)
         root.Controls.Add(tokenHint)
         _lblUpdateStatus.AutoSize = True
@@ -254,6 +254,22 @@ Public Class SettingsForm
 
         ResumeLayout(False)
         PerformLayout()
+    End Sub
+
+    ''' <summary>On a short screen the window gets a scroll bar instead of running off the bottom.</summary>
+    Protected Overrides Sub OnLoad(e As EventArgs)
+        MyBase.OnLoad(e)
+        Try
+            Dim area As Rectangle = Screen.FromControl(Me).WorkingArea
+            If Height > area.Height Then
+                Dim wanted As Size = Size
+                AutoSize = False
+                AutoScroll = True
+                Size = New Size(wanted.Width + SystemInformation.VerticalScrollBarWidth, area.Height)
+                Location = New Point(Math.Max(area.Left, Left), area.Top)
+            End If
+        Catch
+        End Try
     End Sub
 
     Private Shared Sub ConfigurePort(n As NumericUpDown, value As Integer)
