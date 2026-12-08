@@ -1,0 +1,198 @@
+Option Strict On
+Option Explicit On
+
+Imports System
+Imports System.IO
+Imports System.Net
+Imports System.Net.Sockets
+Imports System.Threading
+
+''' <summary>
+''' Receives print jobs from the Billing Printer entry. Windows sends each job to
+''' 127.0.0.1 on the listening port; the data is written to the hold folder untouched.
+''' Only connections from this PC are accepted.
+''' </summary>
+Public NotInheritable Class PortListener
+    Implements IDisposable
+
+    ''' <summary>A complete job is on disk and waiting. Raised on a background thread.</summary>
+    Public Event JobReceived(job As HeldJob)
+    ''' <summary>A job was dropped part-way (Windows will send it again). Raised on a background thread.</summary>
+    Public Event ReceiveFailed(message As String)
+
+    ''' <summary>Optional: asks Windows about the job currently printing on the Billing Printer.</summary>
+    Public Property Probe As Func(Of WindowsJobInfo)
+
+    ''' <summary>No data for this long means the connection is dead.</summary>
+    Public Property IdleTimeoutMs As Integer = 300000
+
+    Private ReadOnly _port As Integer
+    Private ReadOnly _queue As HoldQueue
+    Private _listener As TcpListener
+    Private _thread As Thread
+    Private _current As TcpClient
+    Private _stopping As Boolean
+
+    Public Sub New(port As Integer, queue As HoldQueue)
+        _port = port
+        _queue = queue
+    End Sub
+
+    ''' <summary>The port actually bound (useful when 0 was requested).</summary>
+    Public ReadOnly Property ActualPort As Integer
+        Get
+            If _listener Is Nothing Then Return _port
+            Return DirectCast(_listener.LocalEndpoint, IPEndPoint).Port
+        End Get
+    End Property
+
+    Public ReadOnly Property IsRunning As Boolean
+        Get
+            Return _listener IsNot Nothing AndAlso Not _stopping
+        End Get
+    End Property
+
+    ''' <summary>Starts listening. Throws InvalidOperationException if the port cannot be opened.</summary>
+    Public Sub Start()
+        If _listener IsNot Nothing Then Return
+        Dim l As New TcpListener(IPAddress.Loopback, _port)
+        Try
+            l.ExclusiveAddressUse = True
+        Catch
+            ' Not supported everywhere; the bind below still fails if the port is taken.
+        End Try
+        Try
+            l.Start()
+        Catch ex As SocketException
+            Throw New InvalidOperationException("Port " & _port.ToString() & " on this PC is already in use by another program (" & ex.Message & ").", ex)
+        End Try
+        _listener = l
+        _stopping = False
+        _thread = New Thread(AddressOf AcceptLoop) With {.IsBackground = True, .Name = "PrintBill listener"}
+        _thread.Start()
+    End Sub
+
+    Public Sub [Stop]()
+        _stopping = True
+        Dim l As TcpListener = _listener
+        _listener = Nothing
+        If l IsNot Nothing Then
+            Try
+                l.Stop()
+            Catch
+            End Try
+        End If
+        Dim c As TcpClient = _current
+        If c IsNot Nothing Then
+            Try
+                c.Close()
+            Catch
+            End Try
+        End If
+    End Sub
+
+    Private Sub AcceptLoop()
+        Dim l As TcpListener = _listener
+        Do While Not _stopping AndAlso l IsNot Nothing
+            Dim client As TcpClient
+            Try
+                client = l.AcceptTcpClient()
+            Catch
+                If _stopping Then Exit Do
+                Thread.Sleep(200)
+                Continue Do
+            End Try
+            Try
+                _current = client
+                Receive(client)
+            Catch ex As Exception
+                If Not _stopping Then RaiseEvent ReceiveFailed(ex.Message)
+            Finally
+                _current = Nothing
+                Try
+                    client.Close()
+                Catch
+                End Try
+            End Try
+        Loop
+    End Sub
+
+    Private Sub Receive(client As TcpClient)
+        Dim job As HeldJob = _queue.NewJob()
+        Dim partPath As String = HoldQueue.PartialPath(job)
+        Dim total As Long = 0
+        Dim complete As Boolean = False
+        Dim probed As Boolean = False
+
+        client.ReceiveTimeout = IdleTimeoutMs
+        Try
+            Using ns As NetworkStream = client.GetStream()
+                Using fs As New FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read, 65536)
+                    Dim buffer(65535) As Byte
+                    Do
+                        Dim n As Integer = ns.Read(buffer, 0, buffer.Length)
+                        If n <= 0 Then
+                            complete = True
+                            Exit Do
+                        End If
+                        fs.Write(buffer, 0, n)
+                        total += n
+                        If Not probed Then
+                            ' The job is in the Windows queue right now: pick up its name and page count.
+                            probed = True
+                            MergeProbe(job)
+                        End If
+                    Loop
+                End Using
+            End Using
+        Catch ex As Exception
+            ' A broken or stalled connection: Windows keeps the job and sends it again from the start.
+            TryDelete(partPath)
+            If total > 0 AndAlso Not _stopping Then
+                RaiseEvent ReceiveFailed("A print job stopped arriving part-way and was dropped (" & ex.Message & "). Windows will send it again.")
+            End If
+            Return
+        End Try
+
+        If Not complete OrElse total = 0 Then
+            TryDelete(partPath)
+            Return
+        End If
+
+        MergeProbe(job)
+        File.Move(partPath, job.DataPath)
+        job.Bytes = total
+        job.ReceivedAt = DateTime.Now
+        job.Analysis = JobAnalyzer.Analyze(job.DataPath)
+        If String.IsNullOrWhiteSpace(job.Owner) AndAlso job.Analysis IsNot Nothing Then job.Owner = job.Analysis.UserName
+        _queue.SaveInfo(job)
+        RaiseEvent JobReceived(job)
+    End Sub
+
+    Private Sub MergeProbe(job As HeldJob)
+        Dim p As Func(Of WindowsJobInfo) = Probe
+        If p Is Nothing Then Return
+        Try
+            Dim info As WindowsJobInfo = p()
+            If info Is Nothing Then Return
+            If String.IsNullOrWhiteSpace(job.Document) Then job.Document = If(info.Document, "")
+            If String.IsNullOrWhiteSpace(job.Owner) Then job.Owner = If(info.Owner, "")
+            job.WindowsPages = Math.Max(job.WindowsPages, info.Pages)
+            job.WindowsCopies = Math.Max(job.WindowsCopies, Math.Max(1, info.Copies))
+            If Not job.WindowsColor.HasValue Then job.WindowsColor = info.Color
+        Catch
+            ' Windows details are a convenience; the job is held regardless.
+        End Try
+    End Sub
+
+    Private Shared Sub TryDelete(path As String)
+        Try
+            If File.Exists(path) Then File.Delete(path)
+        Catch
+        End Try
+    End Sub
+
+    Public Sub Dispose() Implements IDisposable.Dispose
+        [Stop]()
+    End Sub
+End Class

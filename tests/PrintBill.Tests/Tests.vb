@@ -1,0 +1,656 @@
+Option Strict On
+Option Explicit On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.IO
+Imports System.Linq
+Imports System.Net
+Imports System.Net.Sockets
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Threading
+
+''' <summary>
+''' Runs the platform-neutral parts of PrintBill off Windows.
+''' Usage: PrintBill.Tests [samples folder]
+''' </summary>
+Public Module Tests
+    Private _passed As Integer
+    Private _failed As Integer
+    Private _tmp As String
+
+    Public Function Main(args As String()) As Integer
+        _tmp = Path.Combine(Path.GetTempPath(), "printbill-tests-" & Guid.NewGuid().ToString("N"))
+        Directory.CreateDirectory(_tmp)
+        Dim samples As String = If(args.Length > 0, args(0), "")
+
+        Run("pricing", AddressOf TestPricing)
+        Run("store settings", AddressOf TestStoreSettings)
+        Run("store jobs", AddressOf TestStoreJobs)
+        Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
+        Run("analyzer bad input", AddressOf TestAnalyzerBadInput)
+        If samples.Length > 0 Then
+            Run("analyzer real samples", Sub() TestAnalyzerSamples(samples))
+        Else
+            Console.WriteLine("SKIP analyzer real samples (no samples folder given)")
+        End If
+        Run("hold and release", AddressOf TestHoldAndRelease)
+        Run("hold queue restart", AddressOf TestHoldQueueRestart)
+        Run("listener edge cases", AddressOf TestListenerEdges)
+        Run("xlsx", AddressOf TestXlsx)
+
+        Console.WriteLine()
+        Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
+        Console.WriteLine("xlsx written to: " & Path.Combine(_tmp, "export.xlsx"))
+        Return If(_failed = 0, 0, 1)
+    End Function
+
+    Private Sub Run(name As String, body As Action)
+        Console.WriteLine("== " & name)
+        Try
+            body()
+        Catch ex As Exception
+            _failed += 1
+            Console.WriteLine("  FAIL (exception) " & ex.GetType().Name & ": " & ex.Message)
+            Console.WriteLine(ex.StackTrace)
+        End Try
+    End Sub
+
+    Private Sub Check(condition As Boolean, what As String)
+        If condition Then
+            _passed += 1
+        Else
+            _failed += 1
+            Console.WriteLine("  FAIL " & what)
+        End If
+    End Sub
+
+    Private Sub CheckEq(Of T)(actual As T, expected As T, what As String)
+        If EqualityComparer(Of T).Default.Equals(actual, expected) Then
+            _passed += 1
+        Else
+            _failed += 1
+            Console.WriteLine("  FAIL " & what & ": expected <" & Convert.ToString(expected) & "> but got <" & Convert.ToString(actual) & ">")
+        End If
+    End Sub
+
+    ' ---------------------------------------------------------------- pricing
+
+    Private Sub TestPricing()
+        CheckEq(Pricing.Total(3, 0.085D), 0.26D, "3 x 0.085 rounds half up to 0.26")
+        CheckEq(Pricing.Total(1, 0.005D), 0.01D, "1 x 0.005 rounds up to 0.01")
+        CheckEq(Pricing.Total(10, 0.1D), 1D, "10 x 0.10")
+        CheckEq(Pricing.Total(0, 0.5D), 0D, "0 pages")
+        CheckEq(Pricing.Total(1234, 0.0375D), 46.28D, "1234 x 0.0375 = 46.275 -> 46.28")
+    End Sub
+
+    ' ------------------------------------------------------------------ store
+
+    Private Sub TestStoreSettings()
+        Dim path As String = IO.Path.Combine(_tmp, "settings.db")
+        Using s As New Store(path)
+            Dim d As AppSettings = s.LoadSettings()
+            CheckEq(d.ListenPort, 9101, "default listen port")
+            CheckEq(d.TargetPort, 9100, "default target port")
+            CheckEq(d.BillingQueueName, "Billing Printer", "default queue name")
+            Check(Not d.IsConfigured, "fresh settings are not configured")
+
+            d.BillingQueueName = "Billing – Ricoh ""2nd floor"""
+            d.ListenPort = 9200
+            d.TargetMode = AppSettings.ModePrinter
+            d.TargetPrinter = "\\server\Ricoh's MP C3004"
+            d.TargetHost = "192.168.1.50"
+            d.TargetPort = 9109
+            d.PriceBw = 0.085D
+            d.PriceColor = 0.4525D
+            d.KeepSample = True
+            s.SaveSettings(d)
+        End Using
+        Using s As New Store(path)
+            Dim d As AppSettings = s.LoadSettings()
+            CheckEq(d.BillingQueueName, "Billing – Ricoh ""2nd floor""", "queue name round trip")
+            CheckEq(d.ListenPort, 9200, "listen port round trip")
+            CheckEq(d.TargetMode, AppSettings.ModePrinter, "target mode round trip")
+            CheckEq(d.TargetPrinter, "\\server\Ricoh's MP C3004", "target printer round trip")
+            CheckEq(d.TargetHost, "192.168.1.50", "target host round trip")
+            CheckEq(d.TargetPort, 9109, "target port round trip")
+            CheckEq(d.PriceBw, 0.085D, "bw price round trip")
+            CheckEq(d.PriceColor, 0.4525D, "color price round trip")
+            Check(d.KeepSample, "keep sample round trip")
+            Check(d.IsConfigured, "configured once a printer is chosen")
+            CheckEq(d.PriceFor(True), 0.4525D, "PriceFor color")
+            CheckEq(d.PriceFor(False), 0.085D, "PriceFor bw")
+        End Using
+    End Sub
+
+    Private Function MakeJob(billing As String, pages As Integer, isColor As Boolean, price As Decimal, whenPrinted As DateTime, Optional doc As String = "doc") As JobRecord
+        Return New JobRecord() With {
+            .PrintedAt = whenPrinted, .UserName = "pat", .Computer = "FRONTDESK", .Printer = "192.168.1.50:9100",
+            .Document = doc, .BillingNumber = billing, .Pages = pages, .IsColor = isColor,
+            .PricePerPage = price, .Total = Pricing.Total(pages, price)}
+    End Function
+
+    Private Sub TestStoreJobs()
+        Dim path As String = IO.Path.Combine(_tmp, "jobs.db")
+        Using s As New Store(path)
+            Dim settings As AppSettings = s.LoadSettings()
+            settings.PriceBw = 0.1D
+            settings.PriceColor = 0.5D
+            s.SaveSettings(settings)
+
+            Dim a As JobRecord = MakeJob("1001", 10, False, 0.1D, New DateTime(2026, 12, 1, 9, 0, 0), "Smith contract.docx")
+            Dim b As JobRecord = MakeJob("1001", 4, True, 0.5D, New DateTime(2026, 12, 2, 10, 30, 0), "Smith exhibits.pdf")
+            Dim c As JobRecord = MakeJob("  2002-A  ", 3, False, 0.085D, New DateTime(2026, 12, 3, 23, 59, 59), "Résumé – ""final"" O'Brien <v2> & co.pdf")
+            Dim d As JobRecord = MakeJob("Müller/7", 1, True, 0.5D, New DateTime(2026, 12, 4, 0, 0, 0), "日本語のファイル.xlsx")
+            s.AddJob(a) : s.AddJob(b) : s.AddJob(c) : s.AddJob(d)
+            Check(a.Id > 0 AndAlso d.Id > a.Id, "ids assigned in order")
+
+            Dim all As List(Of JobRecord) = s.GetJobs(Nothing, Nothing, "")
+            CheckEq(all.Count, 4, "all jobs returned")
+            CheckEq(all(0).BillingNumber, "Müller/7", "newest first")
+            CheckEq(all(1).BillingNumber, "2002-A", "billing number trimmed on save")
+            CheckEq(all(1).Document, "Résumé – ""final"" O'Brien <v2> & co.pdf", "document with quotes and symbols survives")
+            CheckEq(all(0).Document, "日本語のファイル.xlsx", "unicode document survives")
+            CheckEq(all(1).PricePerPage, 0.085D, "4-decimal price survives")
+            CheckEq(all(1).Total, 0.26D, "total survives")
+            CheckEq(all(3).PrintedAt, New DateTime(2026, 12, 1, 9, 0, 0), "date survives")
+            Check(all(2).IsColor AndAlso Not all(3).IsColor, "color flag survives")
+            CheckEq(all(3).UserName & "|" & all(3).Computer & "|" & all(3).Printer, "pat|FRONTDESK|192.168.1.50:9100", "who/where survives")
+
+            CheckEq(s.GetJobs(New Date(2026, 12, 2), New Date(2026, 12, 3), "").Count, 2, "date range is inclusive of both days")
+            CheckEq(s.GetJobs(New Date(2026, 12, 4), Nothing, "").Count, 1, "from-date only")
+            CheckEq(s.GetJobs(Nothing, New Date(2026, 12, 1), "").Count, 1, "to-date only")
+            CheckEq(s.GetJobs(Nothing, Nothing, "100").Count, 2, "billing filter matches part of the number")
+            CheckEq(s.GetJobs(Nothing, Nothing, "müller").Count, 1, "billing filter ignores case, including accents")
+            CheckEq(s.GetJobs(Nothing, Nothing, "nope").Count, 0, "billing filter with no match")
+            CheckEq(s.GetJobs(Nothing, Nothing, "'; DROP TABLE jobs; --").Count, 0, "hostile filter text is harmless")
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 4, "table still there")
+
+            Dim recent As List(Of String) = s.RecentBillingNumbers(10)
+            CheckEq(String.Join(",", recent), "Müller/7,2002-A,1001", "recent numbers newest first without repeats")
+            CheckEq(s.RecentBillingNumbers(2).Count, 2, "recent numbers honours the limit")
+
+            Dim sums As List(Of BillingSummary) = Store.Summarize(all)
+            CheckEq(sums.Count, 3, "three billing numbers")
+            Dim s1001 As BillingSummary = sums.First(Function(x) x.BillingNumber = "1001")
+            CheckEq(s1001.Jobs, 2, "1001 jobs")
+            CheckEq(s1001.BwPages, 10, "1001 bw pages")
+            CheckEq(s1001.ColorPages, 4, "1001 color pages")
+            CheckEq(s1001.BwAmount, 1D, "1001 bw amount")
+            CheckEq(s1001.ColorAmount, 2D, "1001 color amount")
+            CheckEq(s1001.Amount, 3D, "1001 amount")
+
+            ' Changing prices later must not touch what is already logged.
+            settings.PriceBw = 9D
+            settings.PriceColor = 9D
+            s.SaveSettings(settings)
+            Dim after As JobRecord = s.GetJobs(Nothing, Nothing, "1001").Last()
+            CheckEq(after.PricePerPage, 0.1D, "old record keeps its price after a price change")
+            CheckEq(after.Total, 1D, "old record keeps its total after a price change")
+
+            ' Edit and delete.
+            after.BillingNumber = " 3003 "
+            after.Pages = 12
+            after.IsColor = True
+            after.PricePerPage = 0.5D
+            after.Total = Pricing.Total(after.Pages, after.PricePerPage)
+            s.UpdateJob(after)
+            Dim edited As JobRecord = s.GetJobs(Nothing, Nothing, "3003").Single()
+            CheckEq(edited.BillingNumber, "3003", "edit: billing number (trimmed)")
+            CheckEq(edited.Pages, 12, "edit: pages")
+            Check(edited.IsColor, "edit: color")
+            CheckEq(edited.Total, 6D, "edit: total")
+            CheckEq(edited.Document, "Smith contract.docx", "edit leaves the document alone")
+
+            s.DeleteJob(edited.Id)
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 3, "delete removes one record")
+        End Using
+
+        ' The file is a normal SQLite database that reopens with its data.
+        Using s As New Store(path)
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 3, "data persists across reopen")
+        End Using
+        Dim header() As Byte = File.ReadAllBytes(path).Take(15).ToArray()
+        CheckEq(Encoding.ASCII.GetString(header), "SQLite format 3", "file is a standard SQLite database")
+    End Sub
+
+    ' --------------------------------------------------------------- analyzer
+
+    Private Const UEL As String = ChrW(27) & "%-12345X"
+
+    Private Function WriteTemp(name As String, data As Byte()) As String
+        Dim p As String = Path.Combine(_tmp, name)
+        File.WriteAllBytes(p, data)
+        Return p
+    End Function
+
+    Private Function Ascii(text As String) As Byte()
+        Return Encoding.GetEncoding("ISO-8859-1").GetBytes(text)
+    End Function
+
+    Private Function Concat(ParamArray parts()() As Byte) As Byte()
+        Dim ms As New MemoryStream()
+        For Each p In parts
+            ms.Write(p, 0, p.Length)
+        Next
+        Return ms.ToArray()
+    End Function
+
+    ''' <summary>A small hand-built PCL XL stream: 2 pages, each with PageCopies=2, plus data full of 0x44 bytes.</summary>
+    Private Function SyntheticXl(colorSpace As Byte) As Byte()
+        Dim ms As New MemoryStream()
+        Dim header() As Byte = Ascii(") HP-PCL XL;3;0;Comment synthetic" & ChrW(10))
+        ms.Write(header, 0, header.Length)
+        ms.WriteByte(&H41)                                        ' BeginSession
+        For page As Integer = 1 To 2
+            ms.WriteByte(&H43)                                    ' BeginPage
+            ms.Write(New Byte() {&HC0, colorSpace, &HF8, 3, &H6A}, 0, 5)   ' ColorSpace, SetColorSpace
+            ms.Write(New Byte() {&HC8, &HC0, 5, &H44, &H44, &H44, &H44, &H44, &HF8, 11, &H63}, 0, 11) ' ubyte array of 0x44s
+            ms.Write(New Byte() {&HC9, &HC1, 3, 0, &H44, &H44, &H44, &H44, &H44, &H44, &HF8, 11, &H63}, 0, 13) ' uint16 array, 16-bit length
+            ms.Write(New Byte() {&HFA, 100, 0, 0, 0}, 0, 5)       ' embedded data, 100 bytes
+            For i As Integer = 1 To 100
+                ms.WriteByte(&H44)
+            Next
+            ms.Write(New Byte() {&HFB, 7, &H44, &H44, &H44, &H44, &H44, &H44, &H44}, 0, 9) ' short embedded data
+            ms.Write(New Byte() {&HD1, &H44, 0, &H44, 0, &HF8, 76, &H6B}, 0, 8)     ' xy point then an operator
+            ms.Write(New Byte() {&HE1, &H44, 0, &H44, 0, &H44, 0, &H44, 0, &HF8, 65, &HA1}, 0, 12) ' box then an operator
+            ms.Write(New Byte() {&HC1, 2, 0, &HF8, 49, &H44}, 0, 6)  ' PageCopies=2, EndPage
+        Next
+        ms.WriteByte(&H42)                                        ' EndSession
+        Return ms.ToArray()
+    End Function
+
+    Private Sub TestAnalyzerSynthetic()
+        ' PCL XL with page copies and misleading data bytes.
+        Dim a As JobAnalysis = JobAnalyzer.Analyze(WriteTemp("xl.prn", Concat(
+            Ascii(UEL & "@PJL JOB NAME=""Invoice 42""" & vbCrLf & "@PJL SET USERNAME=""pat""" & vbCrLf & "@PJL ENTER LANGUAGE=PCLXL" & vbCrLf),
+            SyntheticXl(2), Ascii(UEL & "@PJL EOJ" & vbCrLf & UEL))))
+        CheckEq(a.Language, "PCL 6", "xl: language")
+        CheckEq(a.Pages, 4, "xl: 2 pages x PageCopies 2, data bytes not counted")
+        CheckEq(a.BilledPages, 4, "xl: billed pages")
+        CheckEq(a.JobName, "Invoice 42", "xl: job name from PJL")
+        CheckEq(a.UserName, "pat", "xl: user name from PJL")
+        Check(a.ColorHint.HasValue AndAlso a.ColorHint.Value, "xl: RGB color space gives a color hint")
+
+        ' Same but gray color space and no PJL at all.
+        a = JobAnalyzer.Analyze(WriteTemp("xl-gray.prn", SyntheticXl(1)))
+        CheckEq(a.Language, "PCL 6", "xl gray: sniffed without PJL")
+        CheckEq(a.Pages, 4, "xl gray: pages")
+        Check(a.ColorHint.HasValue AndAlso Not a.ColorHint.Value, "xl gray: gray color space gives a B&W hint")
+
+        ' PJL copies are not applied twice when the page data already repeats pages.
+        a = JobAnalyzer.Analyze(WriteTemp("xl-copies.prn", Concat(
+            Ascii(UEL & "@PJL SET COPIES=2" & vbCrLf & "@PJL ENTER LANGUAGE=PCLXL" & vbCrLf), SyntheticXl(2), Ascii(UEL))))
+        CheckEq(a.BilledPages, 4, "xl: PJL copies ignored when page copies are in the data")
+
+        ' PJL header settings.
+        a = JobAnalyzer.Analyze(WriteTemp("pjl.prn", Concat(
+            Ascii(UEL & "@PJL COMMENT hello" & vbCrLf & "@PJL SET QTY = 3" & vbCrLf & "@PJL SET COLORMODE=MONO" & vbCrLf &
+                  "@PJL SET RENDERMODE=COLOR" & vbCrLf & "@PJL ENTER LANGUAGE = POSTSCRIPT" & vbCrLf &
+                  "%!PS-Adobe-3.0" & vbLf & "%%Pages: (atend)" & vbLf & "%%Page: 1 1" & vbLf & "showpage" & vbLf &
+                  "%%Page: 2 2" & vbLf & "showpage" & vbLf & "%%Trailer" & vbLf & "%%Pages: 2" & vbLf & "%%EOF" & vbLf & ChrW(4) & UEL))))
+        CheckEq(a.Language, "PostScript", "pjl+ps: language")
+        CheckEq(a.Pages, 2, "pjl+ps: page markers counted")
+        CheckEq(a.Copies, 3, "pjl+ps: QTY read as copies")
+        CheckEq(a.BilledPages, 6, "pjl+ps: pages x copies")
+        Check(a.ColorHint.HasValue AndAlso Not a.ColorHint.Value, "pjl: a black-and-white switch wins over a color one")
+
+        ' PostScript without page markers but with a declared count and copies in the code.
+        a = JobAnalyzer.Analyze(WriteTemp("ps.prn", Ascii("%!PS-Adobe-3.0" & vbLf & "%%Pages: 7" & vbLf &
+            "<< /NumCopies 2 >> setpagedevice" & vbLf & "showpage" & vbLf)))
+        CheckEq(a.Pages, 14, "ps: declared pages x NumCopies")
+        CheckEq(a.Copies, 1, "ps: copies already applied")
+
+        ' PCL 5: form feeds inside raster data and font data must not count.
+        Dim e As String = ChrW(27)
+        Dim raster As String = New String(ChrW(12), 50)
+        Dim pcl As String = e & "E" & e & "&l2X" & e & "&l0O" & e & "(8U" & e & "(s0p12h0s0b4099T" &
+            "Page one" & ChrW(12) &
+            e & "*r1A" & e & "*b50W" & raster & e & "*b50W" & raster & e & "*rB" & ChrW(12) &
+            e & ")s10W" & New String(ChrW(12), 10) & "Page three" & e & "&p4X" & New String(ChrW(12), 4) &
+            e & "*p300x400Y" & e & "%0BINSP1PA0,0PD100,100;" & e & "%0A" &
+            e & "E"
+        a = JobAnalyzer.Analyze(WriteTemp("pcl5.prn", Ascii(UEL & "@PJL ENTER LANGUAGE=PCL" & vbCrLf & pcl & UEL)))
+        CheckEq(a.Language, "PCL 5", "pcl5: language")
+        CheckEq(a.Pages, 6, "pcl5: 3 pages (last ejected by reset) x 2 copies; data bytes not counted")
+
+        ' PCL 5 sniffed with no PJL, combined escape sequence with lower-case continuation.
+        a = JobAnalyzer.Analyze(WriteTemp("pcl5b.prn", Ascii(e & "E" & e & "&l1o2a3X" & "A" & ChrW(12) & "B" & ChrW(12) & e & "E")))
+        CheckEq(a.Pages, 6, "pcl5: combined sequence sets 3 copies; 2 pages")
+
+        ' A language PrintBill cannot read is reported as unknown, not guessed.
+        a = JobAnalyzer.Analyze(WriteTemp("ufr.prn", Concat(Ascii(UEL & "@PJL SET COPIES=2" & vbCrLf & "@PJL ENTER LANGUAGE=UFR2" & vbCrLf),
+                                                             New Byte() {1, 2, 3, 12, 12, 12, &H44, &H44}, Ascii(UEL))))
+        CheckEq(a.Pages, 0, "unknown language: page count unknown")
+        CheckEq(a.BilledPages, 0, "unknown language: billed pages unknown")
+        CheckEq(a.Language, "Unknown", "unknown language: named unknown")
+    End Sub
+
+    Private Sub TestAnalyzerBadInput()
+        Dim a As JobAnalysis = JobAnalyzer.Analyze(WriteTemp("empty.prn", New Byte() {}))
+        CheckEq(a.Pages, 0, "empty file: unknown")
+
+        a = JobAnalyzer.Analyze(Path.Combine(_tmp, "does-not-exist.prn"))
+        CheckEq(a.Pages, 0, "missing file: unknown, no exception")
+
+        Dim rnd As New Random(12345)
+        For i As Integer = 1 To 40
+            Dim junk(rnd.Next(1, 20000)) As Byte
+            rnd.NextBytes(junk)
+            ' Half the time, dress the junk up as a known language so the walkers run on it.
+            Dim data() As Byte = junk
+            Select Case i Mod 4
+                Case 1 : data = Concat(Ascii(UEL & "@PJL ENTER LANGUAGE=PCLXL" & vbCrLf & ") HP-PCL XL;2;0" & ChrW(10)), junk)
+                Case 2 : data = Concat(Ascii(UEL & "@PJL ENTER LANGUAGE=PCL" & vbCrLf), junk)
+                Case 3 : data = Concat(Ascii("%!PS-Adobe-3.0" & vbLf), junk)
+            End Select
+            a = JobAnalyzer.Analyze(WriteTemp("junk.prn", data))
+            Check(a IsNot Nothing AndAlso a.Pages >= 0 AndAlso a.BilledPages >= 0, "junk input " & i.ToString() & " handled")
+        Next
+
+        ' Lengths that point far past the end of the file.
+        a = JobAnalyzer.Analyze(WriteTemp("overrun.prn", Concat(Ascii(") HP-PCL XL;2;0" & ChrW(10)), New Byte() {&HFA, &HFF, &HFF, &HFF, &H7F, &H44})))
+        Check(a IsNot Nothing, "xl: oversized data length handled")
+        a = JobAnalyzer.Analyze(WriteTemp("overrun5.prn", Ascii(ChrW(27) & "E" & ChrW(27) & "*b99999999W" & "abc")))
+        Check(a IsNot Nothing, "pcl5: oversized data length handled")
+        a = JobAnalyzer.Analyze(WriteTemp("pjl-only.prn", Ascii(UEL & "@PJL SET COPIES=2" & vbCrLf & "@PJL EOJ")))
+        CheckEq(a.Pages, 0, "PJL with no page data: zero pages")
+    End Sub
+
+    Private Sub TestAnalyzerSamples(folder As String)
+        ' Real printer-language output produced by Ghostscript from a 5-page document.
+        Dim a As JobAnalysis = JobAnalyzer.Analyze(Path.Combine(folder, "five-pxlcolor.prn"))
+        CheckEq(a.Language, "PCL 6", "pxlcolor: language")
+        CheckEq(a.Pages, 5, "pxlcolor: 5 pages")
+        Check(a.ColorHint.HasValue AndAlso a.ColorHint.Value, "pxlcolor: color hint")
+
+        a = JobAnalyzer.Analyze(Path.Combine(folder, "five-pxlmono.prn"))
+        CheckEq(a.Pages, 5, "pxlmono: 5 pages")
+        Check(a.ColorHint.HasValue AndAlso Not a.ColorHint.Value, "pxlmono: B&W hint")
+
+        a = JobAnalyzer.Analyze(Path.Combine(folder, "five-ljet4.prn"))
+        CheckEq(a.Language, "PCL 5", "ljet4: language")
+        CheckEq(a.Pages, 5, "ljet4: 5 pages of compressed raster")
+
+        a = JobAnalyzer.Analyze(Path.Combine(folder, "five-cljet5.prn"))
+        CheckEq(a.Language, "PCL 5", "cljet5: language")
+        CheckEq(a.Pages, 5, "cljet5: 5 pages of color raster")
+
+        a = JobAnalyzer.Analyze(Path.Combine(folder, "five-ps2write.prn"))
+        CheckEq(a.Language, "PostScript", "ps2write: language")
+        CheckEq(a.Pages, 5, "ps2write: 5 pages")
+
+        ' The same real job wrapped the way a driver asks for 3 copies.
+        Dim wrapped As String = WriteTemp("wrapped.prn", Concat(Ascii(UEL & "@PJL SET COPIES=3" & vbCrLf), File.ReadAllBytes(Path.Combine(folder, "five-pxlcolor.prn"))))
+        a = JobAnalyzer.Analyze(wrapped)
+        CheckEq(a.BilledPages, 15, "pxlcolor with PJL COPIES=3: 15 billed pages")
+
+        ' Cut a real job off in the middle: must not throw, and must not report more than 5.
+        Dim whole() As Byte = File.ReadAllBytes(Path.Combine(folder, "five-ljet4.prn"))
+        a = JobAnalyzer.Analyze(WriteTemp("cut.prn", whole.Take(whole.Length \ 2).ToArray()))
+        Check(a.Pages >= 0 AndAlso a.Pages <= 5, "truncated job handled")
+    End Sub
+
+    ' ----------------------------------------------------- hold and release
+
+    Private Function Sha(data As Byte()) As String
+        Using h As SHA256 = SHA256.Create()
+            Return BitConverter.ToString(h.ComputeHash(data))
+        End Using
+    End Function
+
+    Private Sub SendBytes(port As Integer, data As Byte())
+        Using c As New TcpClient()
+            c.Connect(IPAddress.Loopback, port)
+            Using ns As NetworkStream = c.GetStream()
+                Dim offset As Integer = 0
+                While offset < data.Length
+                    Dim n As Integer = Math.Min(8192, data.Length - offset)
+                    ns.Write(data, offset, n)
+                    offset += n
+                End While
+            End Using
+        End Using
+    End Sub
+
+    ''' <summary>Stands in for the real printer: accepts one connection and keeps everything sent.</summary>
+    Private NotInheritable Class FakePrinter
+        Public ReadOnly Port As Integer
+        Public Received As Byte() = New Byte() {}
+        Public ReadOnly Done As New ManualResetEvent(False)
+        Private ReadOnly _l As TcpListener
+
+        Public Sub New()
+            _l = New TcpListener(IPAddress.Loopback, 0)
+            _l.Start()
+            Port = DirectCast(_l.LocalEndpoint, IPEndPoint).Port
+            Dim t As New Thread(Sub()
+                                    Try
+                                        Using c As TcpClient = _l.AcceptTcpClient()
+                                            Dim ms As New MemoryStream()
+                                            c.GetStream().CopyTo(ms)
+                                            Received = ms.ToArray()
+                                        End Using
+                                    Catch
+                                    End Try
+                                    Done.Set()
+                                End Sub)
+            t.IsBackground = True
+            t.Start()
+        End Sub
+
+        Public Sub Close()
+            _l.Stop()
+        End Sub
+    End Class
+
+    Private Sub TestHoldAndRelease()
+        Dim holdDir As String = Path.Combine(_tmp, "hold1")
+        Dim queue As New HoldQueue(holdDir)
+        Dim received As New List(Of HeldJob)()
+        Dim gate As New AutoResetEvent(False)
+
+        Using listener As New PortListener(0, queue)
+            listener.Probe = Function() New WindowsJobInfo() With {.Document = "Quarterly report.docx", .Owner = "pat", .Pages = 7, .Copies = 2, .Color = True}
+            AddHandler listener.JobReceived, Sub(j)
+                                                 SyncLock received
+                                                     received.Add(j)
+                                                 End SyncLock
+                                                 gate.Set()
+                                             End Sub
+            listener.Start()
+            Check(listener.IsRunning AndAlso listener.ActualPort > 0, "listener started on a port")
+
+            ' A 3 MB job in a language PrintBill cannot read, containing every byte value.
+            Dim payload(3 * 1024 * 1024 - 1) As Byte
+            Dim rnd As New Random(7)
+            rnd.NextBytes(payload)
+            Dim job1() As Byte = Concat(Ascii(UEL & "@PJL ENTER LANGUAGE=MYSTERY" & vbCrLf), payload, Ascii(UEL))
+            SendBytes(listener.ActualPort, job1)
+            Check(gate.WaitOne(15000), "first job announced")
+
+            ' A second, readable job straight after.
+            Dim job2() As Byte = Concat(Ascii(UEL & "@PJL SET RENDERMODE=GRAYSCALE" & vbCrLf & "@PJL ENTER LANGUAGE=PCLXL" & vbCrLf), SyntheticXl(1), Ascii(UEL))
+            SendBytes(listener.ActualPort, job2)
+            Check(gate.WaitOne(15000), "second job announced")
+
+            CheckEq(received.Count, 2, "two jobs held")
+            If received.Count = 2 Then
+                Dim h1 As HeldJob = received(0)
+                Dim h2 As HeldJob = received(1)
+                CheckEq(Sha(File.ReadAllBytes(h1.DataPath)), Sha(job1), "held data is byte-for-byte what was sent (3 MB)")
+                CheckEq(h1.Bytes, CLng(job1.Length), "byte count recorded")
+                CheckEq(h1.Document, "Quarterly report.docx", "document name taken from Windows")
+                CheckEq(h1.Owner, "pat", "owner taken from Windows")
+                CheckEq(h1.SuggestedPages, 14, "unknown language falls back to Windows pages x copies")
+                CheckEq(h1.PageSource, "reported by Windows", "page source says Windows")
+                Check(h1.SuggestedColor.HasValue AndAlso h1.SuggestedColor.Value, "color suggestion falls back to Windows")
+                Check(String.CompareOrdinal(h1.Id, h2.Id) < 0, "jobs keep their arrival order")
+
+                CheckEq(Sha(File.ReadAllBytes(h2.DataPath)), Sha(job2), "second job held intact")
+                CheckEq(h2.SuggestedPages, 4, "readable job uses the count from the data, not Windows")
+                Check(h2.SuggestedColor.HasValue AndAlso Not h2.SuggestedColor.Value, "B&W stated in the job wins over the Windows setting")
+
+                ' Release to the "printer".
+                Dim printer As New FakePrinter()
+                Dim lastSent As Long = 0, lastTotal As Long = 0
+                Forwarder.SendToIp("127.0.0.1", printer.Port, h1.DataPath, Sub(sent, total)
+                                                                                 lastSent = sent
+                                                                                 lastTotal = total
+                                                                             End Sub)
+                Check(printer.Done.WaitOne(15000), "printer received the job")
+                printer.Close()
+                CheckEq(Sha(printer.Received), Sha(job1), "printer got byte-for-byte what the PC sent")
+                CheckEq(lastSent, CLng(job1.Length), "progress reached the full size")
+                CheckEq(lastTotal, CLng(job1.Length), "progress total is the file size")
+
+                ' Printer switched off: clear error, job still held.
+                Dim deadPort As Integer
+                Dim probe As New TcpListener(IPAddress.Loopback, 0)
+                probe.Start()
+                deadPort = DirectCast(probe.LocalEndpoint, IPEndPoint).Port
+                probe.Stop()
+                Dim failed As Boolean = False
+                Try
+                    Forwarder.SendToIp("127.0.0.1", deadPort, h2.DataPath, Nothing)
+                Catch ex As IOException
+                    failed = True
+                    Check(ex.Message.Contains("127.0.0.1:" & deadPort.ToString()), "error names the printer address: " & ex.Message)
+                End Try
+                Check(failed, "unreachable printer raises an error")
+                Check(File.Exists(h2.DataPath), "job is still held after a failed release")
+
+                queue.Remove(h1)
+                Check(Not File.Exists(h1.DataPath) AndAlso Not File.Exists(h1.InfoPath), "printed job's files are removed")
+            End If
+        End Using
+    End Sub
+
+    Private Sub TestHoldQueueRestart()
+        Dim holdDir As String = Path.Combine(_tmp, "hold2")
+        Dim queue As New HoldQueue(holdDir)
+        Dim gate As New AutoResetEvent(False)
+        Using listener As New PortListener(0, queue)
+            listener.Probe = Function() New WindowsJobInfo() With {.Document = "Line one" & vbCrLf & "=tricky=name", .Owner = "sam", .Pages = 3, .Copies = 1, .Color = False}
+            AddHandler listener.JobReceived, Sub(j) gate.Set()
+            listener.Start()
+            SendBytes(listener.ActualPort, Concat(Ascii(UEL & "@PJL ENTER LANGUAGE=PCLXL" & vbCrLf), SyntheticXl(2), Ascii(UEL)))
+            Check(gate.WaitOne(15000), "job one held")
+            Thread.Sleep(20)
+            SendBytes(listener.ActualPort, Ascii("some bytes in no known language"))
+            Check(gate.WaitOne(15000), "job two held")
+        End Using
+
+        ' Leftovers from a crash mid-receive, and an empty file.
+        File.WriteAllBytes(Path.Combine(holdDir, "20260101-000000-000-0001.prn.part"), New Byte() {1, 2, 3})
+        File.WriteAllBytes(Path.Combine(holdDir, "20200101-000000-000-0001.prn"), New Byte() {})
+
+        ' "Restart": a brand-new queue object over the same folder.
+        Dim reopened As New HoldQueue(holdDir)
+        Dim pending As List(Of HeldJob) = reopened.LoadPending()
+        CheckEq(pending.Count, 2, "both held jobs come back after a restart")
+        If pending.Count = 2 Then
+            CheckEq(pending(0).Document, "Line one  =tricky=name", "document name restored (line breaks flattened)")
+            CheckEq(pending(0).Owner, "sam", "owner restored")
+            CheckEq(pending(0).SuggestedPages, 4, "page count re-read from the data")
+            Check(pending(0).WindowsColor.HasValue AndAlso Not pending(0).WindowsColor.Value, "Windows color setting restored")
+            CheckEq(pending(1).SuggestedPages, 3, "second job falls back to restored Windows count")
+            Check(String.CompareOrdinal(pending(0).Id, pending(1).Id) < 0, "oldest first")
+        End If
+        CheckEq(Directory.GetFiles(holdDir, "*.part").Length, 0, "half-received leftovers are cleaned up")
+        Check(Not File.Exists(Path.Combine(holdDir, "20200101-000000-000-0001.prn")), "empty job file is cleaned up")
+
+        For Each j In pending
+            reopened.Remove(j)
+        Next
+        CheckEq(New HoldQueue(holdDir).LoadPending().Count, 0, "nothing pending once jobs are removed")
+    End Sub
+
+    Private Sub TestListenerEdges()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold3"))
+        Dim count As Integer = 0
+        Dim failures As New List(Of String)()
+        Dim gate As New AutoResetEvent(False)
+        Using listener As New PortListener(0, queue)
+            AddHandler listener.JobReceived, Sub(j)
+                                                 Interlocked.Increment(count)
+                                                 gate.Set()
+                                             End Sub
+            AddHandler listener.ReceiveFailed, Sub(m)
+                                                   SyncLock failures
+                                                       failures.Add(m)
+                                               End SyncLock
+                                               End Sub
+            listener.IdleTimeoutMs = 700
+            listener.Start()
+
+            ' Port already in use: a second listener must fail with a clear message and not disturb the first.
+            Dim second As New PortListener(listener.ActualPort, queue)
+            Dim threw As Boolean = False
+            Try
+                second.Start()
+            Catch ex As InvalidOperationException
+                threw = True
+                Check(ex.Message.Contains("already in use"), "port-in-use message is plain: " & ex.Message)
+            End Try
+            Check(threw, "second listener on the same port is refused")
+            Check(Not second.IsRunning, "refused listener is not running")
+
+            ' A connection that sends nothing is not a job.
+            Using c As New TcpClient()
+                c.Connect(IPAddress.Loopback, listener.ActualPort)
+            End Using
+            Check(Not gate.WaitOne(600), "empty connection does not create a job")
+
+            ' A connection that stalls part-way is dropped, not held as a half job.
+            Using c As New TcpClient()
+                c.Connect(IPAddress.Loopback, listener.ActualPort)
+                c.GetStream().Write(New Byte() {1, 2, 3, 4}, 0, 4)
+                Check(Not gate.WaitOne(2500), "stalled connection does not create a job")
+            End Using
+            CheckEq(Directory.GetFiles(queue.Folder).Length, 0, "nothing left in the hold folder after a dropped job")
+            CheckEq(failures.Count, 1, "the dropped job is reported once")
+
+            ' And the listener still works afterwards.
+            SendBytes(listener.ActualPort, Ascii("job after the bad ones"))
+            Check(gate.WaitOne(15000), "listener keeps working after bad connections")
+            CheckEq(count, 1, "exactly one real job")
+
+            listener.Stop()
+            Check(Not listener.IsRunning, "listener stops")
+            Dim refused As Boolean = False
+            Try
+                SendBytes(listener.ActualPort, New Byte() {1})
+            Catch ex As Exception
+                refused = True
+            End Try
+            Check(refused, "nothing is listening after Stop")
+        End Using
+    End Sub
+
+    ' ------------------------------------------------------------------- xlsx
+
+    Private Sub TestXlsx()
+        Dim jobs As New XlsxSheet() With {
+            .Name = "Jobs: all/[2026]*?",
+            .Headers = New String() {"Date", "Billing number", "Document", "Pages", "Type", "Price per page", "Total"},
+            .Formats = New String() {"datetime", "", "", "int", "", "price", "money"},
+            .Widths = New Double() {18, 16, 40, 8, 8, 14, 12}}
+        jobs.Rows.Add(New Object() {New DateTime(2026, 12, 3, 14, 5, 0), "2002-A", "Résumé – ""final"" O'Brien <v2> & co.pdf", 3, "B&W", 0.085D, 0.26D})
+        jobs.Rows.Add(New Object() {New DateTime(2026, 12, 4, 0, 0, 0), "Müller/7", "日本語のファイル.xlsx" & ChrW(1), 1, "Color", 0.5D, 0.5D})
+        jobs.Rows.Add(New Object() {New DateTime(2026, 12, 4, 8, 0, 0), "0042", "leading zeros stay text", 12, "Color", 0.5D, 6D})
+        Dim totals As New XlsxSheet() With {
+            .Name = "Totals",
+            .Headers = New String() {"Billing number", "Jobs", "B&W pages", "Color pages", "Amount"},
+            .Formats = New String() {"", "int", "int", "int", "money"}}
+        totals.Rows.Add(New Object() {"2002-A", 1, 3, 0, 0.26D})
+        totals.Rows.Add(New Object() {"Müller/7", 1, 0, 1, 0.5D})
+
+        Dim path As String = IO.Path.Combine(_tmp, "export.xlsx")
+        XlsxWriter.Write(path, New List(Of XlsxSheet) From {jobs, totals})
+        Check(File.Exists(path) AndAlso New FileInfo(path).Length > 500, "xlsx file written")
+        Dim head() As Byte = File.ReadAllBytes(path).Take(2).ToArray()
+        CheckEq(Encoding.ASCII.GetString(head), "PK", "xlsx is a zip container")
+    End Sub
+End Module

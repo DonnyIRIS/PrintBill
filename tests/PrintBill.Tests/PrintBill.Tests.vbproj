@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Off-Windows test runner for the platform-neutral parts of PrintBill. Not part of PrintBill.sln. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>PrintBill</RootNamespace>
+    <StartupObject>PrintBill.Tests</StartupObject>
+    <DefineConstants>LINUXTEST=True</DefineConstants>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionInfer>On</OptionInfer>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Models.vb" Link="Core\Models.vb" />
+    <Compile Include="..\..\Sqlite.vb" Link="Core\Sqlite.vb" />
+    <Compile Include="..\..\Store.vb" Link="Core\Store.vb" />
+    <Compile Include="..\..\JobAnalyzer.vb" Link="Core\JobAnalyzer.vb" />
+    <Compile Include="..\..\HoldQueue.vb" Link="Core\HoldQueue.vb" />
+    <Compile Include="..\..\PortListener.vb" Link="Core\PortListener.vb" />
+    <Compile Include="..\..\Forwarder.vb" Link="Core\Forwarder.vb" />
+    <Compile Include="..\..\XlsxWriter.vb" Link="Core\XlsxWriter.vb" />
+  </ItemGroup>
+
+</Project>

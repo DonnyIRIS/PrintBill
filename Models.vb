@@ -1,0 +1,174 @@
+Option Strict On
+Option Explicit On
+
+Imports System
+Imports System.Collections.Generic
+
+''' <summary>One logged print job.</summary>
+Public Class JobRecord
+    Public Property Id As Long
+    Public Property PrintedAt As DateTime
+    Public Property UserName As String = ""
+    Public Property Computer As String = ""
+    Public Property Printer As String = ""
+    Public Property Document As String = ""
+    Public Property BillingNumber As String = ""
+    Public Property Pages As Integer
+    Public Property IsColor As Boolean
+    Public Property PricePerPage As Decimal
+    Public Property Total As Decimal
+
+    Public ReadOnly Property ColorText As String
+        Get
+            Return If(IsColor, "Color", "B&W")
+        End Get
+    End Property
+End Class
+
+''' <summary>Everything the Settings window edits.</summary>
+Public Class AppSettings
+    Public Const ModeIp As String = "ip"
+    Public Const ModePrinter As String = "printer"
+
+    ''' <summary>Name of the Windows printer entry users print to.</summary>
+    Public Property BillingQueueName As String = "Billing Printer"
+    ''' <summary>Port PrintBill listens on (127.0.0.1 only).</summary>
+    Public Property ListenPort As Integer = 9101
+    ''' <summary>"ip" = release to an IP address, "printer" = release through a Windows printer entry.</summary>
+    Public Property TargetMode As String = ModeIp
+    Public Property TargetHost As String = ""
+    Public Property TargetPort As Integer = 9100
+    Public Property TargetPrinter As String = ""
+    Public Property PriceBw As Decimal = 0.1D
+    Public Property PriceColor As Decimal = 0.5D
+    ''' <summary>Keep a copy of the most recent job's data for diagnostics.</summary>
+    Public Property KeepSample As Boolean = False
+
+    ''' <summary>True once a release target has been chosen.</summary>
+    Public ReadOnly Property IsConfigured As Boolean
+        Get
+            If TargetMode = ModePrinter Then Return Not String.IsNullOrWhiteSpace(TargetPrinter)
+            Return Not String.IsNullOrWhiteSpace(TargetHost)
+        End Get
+    End Property
+
+    ''' <summary>Text describing where jobs are released to, for the log.</summary>
+    Public ReadOnly Property TargetDescription As String
+        Get
+            If TargetMode = ModePrinter Then Return TargetPrinter
+            Return TargetHost & ":" & TargetPort.ToString()
+        End Get
+    End Property
+
+    Public Function PriceFor(isColor As Boolean) As Decimal
+        Return If(isColor, PriceColor, PriceBw)
+    End Function
+End Class
+
+''' <summary>What Windows reports about the job sitting in the Billing Printer queue.</summary>
+Public Class WindowsJobInfo
+    Public Property Document As String = ""
+    Public Property Owner As String = ""
+    Public Property Pages As Integer
+    Public Property Copies As Integer = 1
+    Public Property Color As Boolean?
+End Class
+
+''' <summary>What was read out of the print data itself.</summary>
+Public Class JobAnalysis
+    ''' <summary>"PCL 6", "PCL 5", "PostScript" or "Unknown".</summary>
+    Public Property Language As String = "Unknown"
+    ''' <summary>Printed sides counted in the data. 0 = could not be read.</summary>
+    Public Property Pages As Integer
+    ''' <summary>Copies requested in the job header (not yet applied to Pages).</summary>
+    Public Property Copies As Integer = 1
+    ''' <summary>True = sent in color mode, False = sent black-and-white, Nothing = not stated.</summary>
+    Public Property ColorHint As Boolean?
+    Public Property JobName As String = ""
+    Public Property UserName As String = ""
+
+    ''' <summary>Pages times copies, or 0 when the page count is unknown.</summary>
+    Public ReadOnly Property BilledPages As Integer
+        Get
+            If Pages <= 0 Then Return 0
+            Dim total As Long = CLng(Pages) * CLng(Math.Max(1, Copies))
+            If total > 1000000 Then Return 1000000
+            Return CInt(total)
+        End Get
+    End Property
+End Class
+
+''' <summary>A print job PrintBill has received and is holding.</summary>
+Public Class HeldJob
+    Public Property Id As String = ""
+    Public Property DataPath As String = ""
+    Public Property InfoPath As String = ""
+    Public Property ReceivedAt As DateTime
+    Public Property Bytes As Long
+    Public Property Document As String = ""
+    Public Property Owner As String = ""
+    Public Property WindowsPages As Integer
+    Public Property WindowsCopies As Integer = 1
+    Public Property WindowsColor As Boolean?
+    Public Property Analysis As JobAnalysis
+
+    ''' <summary>Best page count: from the data when readable, else from Windows.</summary>
+    Public ReadOnly Property SuggestedPages As Integer
+        Get
+            If Analysis IsNot Nothing AndAlso Analysis.BilledPages > 0 Then Return Analysis.BilledPages
+            If WindowsPages > 0 Then
+                Dim total As Long = CLng(WindowsPages) * CLng(Math.Max(1, WindowsCopies))
+                Return CInt(Math.Min(total, 1000000L))
+            End If
+            Return 1
+        End Get
+    End Property
+
+    ''' <summary>Where the suggested page count came from, for the prompt.</summary>
+    Public ReadOnly Property PageSource As String
+        Get
+            If Analysis IsNot Nothing AndAlso Analysis.BilledPages > 0 Then Return "counted from the print data (" & Analysis.Language & ")"
+            If WindowsPages > 0 Then Return "reported by Windows"
+            Return "not detected - please enter"
+        End Get
+    End Property
+
+    ''' <summary>Best guess for Color (True) or B&amp;W (False); Nothing when there is no hint.</summary>
+    Public ReadOnly Property SuggestedColor As Boolean?
+        Get
+            If Analysis IsNot Nothing AndAlso Analysis.ColorHint.HasValue Then Return Analysis.ColorHint
+            Return WindowsColor
+        End Get
+    End Property
+
+    Public ReadOnly Property DisplayName As String
+        Get
+            If Not String.IsNullOrWhiteSpace(Document) Then Return Document
+            If Analysis IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(Analysis.JobName) Then Return Analysis.JobName
+            Return "(untitled document)"
+        End Get
+    End Property
+End Class
+
+''' <summary>Totals for one billing number.</summary>
+Public Class BillingSummary
+    Public Property BillingNumber As String = ""
+    Public Property Jobs As Integer
+    Public Property BwPages As Integer
+    Public Property ColorPages As Integer
+    Public Property BwAmount As Decimal
+    Public Property ColorAmount As Decimal
+
+    Public ReadOnly Property Amount As Decimal
+        Get
+            Return BwAmount + ColorAmount
+        End Get
+    End Property
+End Class
+
+Public Module Pricing
+    ''' <summary>Cost of a job: pages x price, rounded to cents (half rounds up).</summary>
+    Public Function Total(pages As Integer, pricePerPage As Decimal) As Decimal
+        Return Math.Round(CDec(pages) * pricePerPage, 2, MidpointRounding.AwayFromZero)
+    End Function
+End Module
