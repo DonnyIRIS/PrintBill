@@ -10,11 +10,15 @@
     After this, the PC keeps itself up to date from the same repository.
 
 .EXAMPLE
-    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "HP LaserJet 4100 PCL6"
+    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "HP LaserJet 4100 PCL6"
 
 .EXAMPLE
-    # Public repository: no token needed.
-    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
+    # Without saving the script first (public repository):
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
+
+.EXAMPLE
+    # Private repository: pass an access token with read-only Contents access.
+    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50
 #>
 [CmdletBinding()]
 param(

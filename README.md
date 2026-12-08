@@ -20,15 +20,17 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 
 ## Set up a PC in one command
 
-Sign in as the person who prints (not "as administrator"), open PowerShell, and run `Install-PrintBill.ps1` from the repository with that office's values:
+Sign in as the person who prints (not "as administrator"), open PowerShell, and paste this one line with that office's values:
 
 ```powershell
-.\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "Name of the real printer in Windows"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "Name of the real printer in Windows"
 ```
 
-It downloads the newest release from GitHub, checks it against GitHub's checksum, installs it for that user with its icons, saves the settings and the token, creates the Billing Printer and starts PrintBill. From then on the PC updates itself.
+It fetches the setup script from this repository, which downloads the newest release, checks it against GitHub's checksum, installs it for that user with its icons, saves the settings, creates the Billing Printer and starts PrintBill. From then on the PC updates itself. Nothing has to be copied to the PC first and no password or token is involved.
 
-- `-Token` is needed only while the repository is private.
+If you would rather keep the script on a USB stick or a share, save `Install-PrintBill.ps1` and run it with the same values: `.\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 ...`
+
+- `-Token` is only for a private repository (see Updates).
 - `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out to skip that step.
 - Use `-WindowsPrinter "Name"` instead of `-PrinterIp` to release jobs through an installed Windows printer (USB or shared).
 - Running it again later changes only what you pass; everything else is kept.
@@ -37,7 +39,7 @@ It downloads the newest release from GitHub, checks it against GitHub's checksum
 The script is a wrapper around the program's own unattended setup, which can be used directly when `PrintBill.exe` is already on the PC:
 
 ```
-PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.50 "/driver:Name of the real printer" /token:github_pat_xxx
+PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.50 "/driver:Name of the real printer"
 ```
 
 Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.50`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
@@ -53,7 +55,7 @@ Afterwards, print a test page to **Billing Printer**, then remove or rename the 
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
 4. Under **3. Price per page**, enter the Black & White and Color prices. Each can be from $0.01 to $1.00 per page, in whole cents.
 5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
-6. Under **5. Updates**, leave **Install new versions automatically** ticked. While the repository is private, paste an access token (see Updates below).
+6. Under **5. Updates**, leave **Install new versions automatically** ticked.
 7. Press **Save**.
 8. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.
 9. Remove or rename the direct printer entry so people cannot print around PrintBill. (If jobs are released through an installed Windows printer, that entry has to stay.)
@@ -139,15 +141,19 @@ PrintBill keeps itself up to date from the GitHub repository.
 
 Releases are numbered `major.minor.run`, for example 1.7.12: `major.minor` comes from `<Version>` in `PrintBill.vbproj`, and the last number goes up by itself with every push. To start a new series, change `<Version>` to, say, `1.8.0`. Changes to `.md` files and `docs/` alone do not make a release.
 
-**Private repository: the access token**
+**No sign-in needed**
 
-GitHub only lets signed-in callers see the releases of a private repository, so each PC needs a token once:
+The repository is public, so a PC needs no token or account to update. GitHub allows 60 such requests an hour from one internet address; an office of PCs checking every 6 hours uses a handful.
+
+**If the repository is ever made private: the access token**
+
+GitHub only lets signed-in callers see the releases of a private repository, so each PC would then need a token once:
 
 1. On GitHub: **Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate new token**.
 2. Repository access: **Only select repositories** > `PrintBill`. Permissions: **Contents: Read-only**. Nothing else.
 3. In PrintBill **Settings > 5. Updates**, paste it into **Access token** and press **Save**.
 
-The token is stored encrypted for that Windows user and is sent only to `api.github.com`. When it expires, updates stop and Settings says the token was not accepted; make a new one. If the repository is made public, no token is needed at all.
+The token is stored encrypted for that Windows user and is sent only to `api.github.com`. When it expires, updates stop and Settings says the token was not accepted; make a new one.
 
 **What is checked before a new version is used**
 
@@ -201,4 +207,4 @@ Each Windows user on each PC has their own database, and client names are part o
 - `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export and the update rules (run on .NET 8, not part of the solution).
 - `tests/samples`: small print jobs in several printer languages, used by the tests.
 - `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.
-- `docs/`: design and build plan.
+

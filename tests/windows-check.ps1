@@ -4,6 +4,7 @@
       2. Install-PrintBill.ps1 downloads and verifies the newest published release from GitHub
       3. the self-update: the running, installed copy is swapped for a version downloaded from GitHub,
          the new one starts, the old one is cleaned up
+      4. when the repository is public: the one-line setup straight from GitHub, and an update check without any token
     Fails (throws) on the first thing that is not as expected.
 #>
 param(
@@ -30,6 +31,10 @@ function RunningCopies { @(Get-Process -Name PrintBill -ErrorAction SilentlyCont
 function VersionOf($path) { [System.Reflection.AssemblyName]::GetAssemblyName($path).Version.ToString(3) }
 
 $builtVersion = VersionOf $Exe
+# Public repository? Its page answers without signing in. (Not the API: that is rationed per address and build machines share addresses.)
+$public = $false
+try { $null = Invoke-WebRequest -Uri "https://github.com/$Repo" -Method Head -UseBasicParsing; $public = $true } catch { }
+Write-Host "Repository $Repo is $(if ($public) { 'public' } else { 'private' })."
 Write-Host "Built version: $builtVersion   Windows: $([Environment]::OSVersion.VersionString)   user: $env:USERNAME"
 
 # ---------------------------------------------------------------- 1. unattended install
@@ -87,6 +92,17 @@ if ([version]$releaseVersion -lt [version]'1.7.3') {
     Start-Sleep -Seconds 4
     $copies = RunningCopies
     Expect ($copies.Count -eq 1 -and $copies[0].Path -eq $installed) "the published release is running"
+
+    if ($public) {
+        Step "2b. The one-line setup, script fetched straight from GitHub"
+        $oneLine = "& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/$Repo/main/Install-PrintBill.ps1'))) -Repo $Repo -Token $Token -ColorPrice 0.70"
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $oneLine | ForEach-Object { Write-Host "    $_" }
+        Expect ($LASTEXITCODE -eq 0) "the one-liner finished without an error (exit $LASTEXITCODE)"
+        Expect (Select-String -Path $log -SimpleMatch 'Color 0.70' -Quiet) "the one-liner's price was saved"
+        Start-Sleep -Seconds 4
+        $copies = RunningCopies
+        Expect ($copies.Count -eq 1 -and $copies[0].Path -eq $installed) "PrintBill is running after the one-liner"
+    }
 }
 
 # ---------------------------------------------------------------- 3. the self-update swap on a running copy
@@ -131,5 +147,25 @@ Expect (-not (Test-Path $staged)) "nothing is left waiting"
 & $installed /stop
 Start-Sleep -Seconds 3
 Expect ((RunningCopies).Count -eq 0) "/stop closes it"
+
+# ---------------------------------------------------------------- 4. what a PC without a token sees
+if ($public) {
+    Step "4. Update check and download with no token at all (public repository)"
+    $plain = Join-Path $env:TEMP 'printbill-notoken.exe'
+    Remove-Item $plain -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $Harness -ArgumentList @('upd', (Join-Path $env:TEMP 'unused.db'), 'https://api.github.com', $Repo, '-', $plain, 'as:0.0.1') -PassThru -RedirectStandardOutput $out -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "FAILED: the check without a token did not finish" }
+    Get-Content $out | ForEach-Object { Write-Host "    $_" }
+    if (Select-String -Path $out -SimpleMatch 'refused the request for now' -Quiet) {
+        # GitHub rations requests without a token per address, and this build machine shares its address with many others.
+        Write-Host "  skip GitHub is rationing this build machine's address right now; an office PC has its own address"
+    } else {
+        Expect (Select-String -Path $out -SimpleMatch 'CHECK Available' -Quiet) "GitHub answered without a token"
+        Expect (Select-String -Path $out -SimpleMatch 'DOWNLOAD ok' -Quiet) "downloaded and verified without a token"
+    }
+    Remove-Item $plain -ErrorAction SilentlyContinue
+}
+
 Write-Host ""
 Write-Host "All Windows checks passed."
