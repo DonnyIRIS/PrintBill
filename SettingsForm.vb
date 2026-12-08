@@ -170,8 +170,12 @@ Public Class SettingsForm
         rangeHint.ForeColor = SystemColors.GrayText
         rangeHint.Margin = New Padding(14, 6, 3, 6)
         Dim prices As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("Black && White:"), _numBw, colorLabel, _numColor, rangeHint)
-        prices.Margin = New Padding(14, 0, 0, 12)
+        prices.Margin = New Padding(14, 0, 0, 0)
         root.Controls.Add(prices)
+        Dim noChargeHint As Label = Ui.MakeHint("Billing number " & Pricing.NoChargeBillingNumber & " is never charged. Jobs entered under it print and are kept in the log at " &
+                                               Ui.Money(0D) & ", for printing that no client pays for.", WrapWidth)
+        noChargeHint.Margin = New Padding(17, 2, 3, 12)
+        root.Controls.Add(noChargeHint)
 
         ' ----------------------------------------------------- 4. this PC
         root.Controls.Add(Ui.MakeLabel("4.  This PC", True))

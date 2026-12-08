@@ -117,7 +117,9 @@ Public Class PromptForm
                 _cboBilling.Items.Add(number)
             Next
         End If
-        _cboBilling.AutoCompleteMode = AutoCompleteMode.SuggestAppend
+        ' Suggest only, never fill in the rest: typing 1 and pressing Enter has to mean billing number 1
+        ' (no charge), not the first earlier number that happens to start with 1.
+        _cboBilling.AutoCompleteMode = AutoCompleteMode.Suggest
         _cboBilling.AutoCompleteSource = AutoCompleteSource.ListItems
         ' The client the number belongs to, so a mistyped number is noticed before it is billed.
         _lblClient.AutoSize = True
@@ -133,6 +135,7 @@ Public Class PromptForm
         billingPanel.Controls.Add(_lblClient)
         root.Controls.Add(billingPanel, 1, 2)
         AddHandler _cboBilling.TextChanged, Sub() UpdateClient()
+        AddHandler _cboBilling.TextChanged, Sub() UpdateCost()
         UpdateClient()
 
         ' Color / B&W
@@ -233,6 +236,9 @@ Public Class PromptForm
         If Not _optBw.Checked AndAlso Not _optColor.Checked Then
             _lblCost.Text = "choose Black && White or Color"
             _lblCost.ForeColor = SystemColors.GrayText
+        ElseIf Pricing.IsNoCharge(_cboBilling.Text) Then
+            _lblCost.Text = Ui.Money(0D) & "  (no charge)"
+            _lblCost.ForeColor = SystemColors.ControlText
         Else
             _lblCost.Text = Ui.Money(Pricing.Total(TypedPages(), _settings.PriceFor(_optColor.Checked)))
             _lblCost.ForeColor = SystemColors.ControlText
@@ -268,7 +274,7 @@ Public Class PromptForm
         End If
         ' An unusually large job gets one extra look before it is printed and billed.
         If Pages >= LargeJobPages Then
-            Dim cost As Decimal = Pricing.Total(Pages, _settings.PriceFor(IsColor))
+            Dim cost As Decimal = Pricing.Total(Pages, Pricing.PriceFor(_settings, BillingNumber, IsColor))
             If Not Ui.Confirm(Me, "This job is " & Pages.ToString("N0") & " pages, which comes to " & Ui.Money(cost) & "." &
                               Environment.NewLine & Environment.NewLine & "Is that page count right?") Then
                 ShowProblem("Correct the number of pages, then press Print.")

@@ -280,7 +280,7 @@ Public Class TrayContext
     End Sub
 
     Private Sub LogJob(job As HeldJob, billingNumber As String, pages As Integer, isColor As Boolean)
-        Dim price As Decimal = _settings.PriceFor(isColor)
+        Dim price As Decimal = Pricing.PriceFor(_settings, billingNumber, isColor)
         Dim record As New JobRecord() With {
             .PrintedAt = DateTime.Now,
             .UserName = If(String.IsNullOrWhiteSpace(job.Owner), Environment.UserName, job.Owner),

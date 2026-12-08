@@ -30,6 +30,7 @@ Public Module Tests
         Dim samples As String = If(args.Length > 0, args(0), "")
 
         Run("pricing", AddressOf TestPricing)
+        Run("no-charge billing number", AddressOf TestNoCharge)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
@@ -109,6 +110,71 @@ Public Module Tests
     End Sub
 
     ' ------------------------------------------------------------------ store
+
+    Private Sub TestNoCharge()
+        CheckEq(Pricing.NoChargeBillingNumber, "1", "no charge: the billing number is 1")
+        Check(Pricing.IsNoCharge("1"), "no charge: 1")
+        Check(Pricing.IsNoCharge("  1 "), "no charge: 1 with spaces around it")
+        Check(Not Pricing.IsNoCharge("10"), "no charge: 10 is billed")
+        Check(Not Pricing.IsNoCharge("01"), "no charge: 01 is billed")
+        Check(Not Pricing.IsNoCharge("1001"), "no charge: 1001 is billed")
+        Check(Not Pricing.IsNoCharge("1-A"), "no charge: 1-A is billed")
+        Check(Not Pricing.IsNoCharge(""), "no charge: an empty number is not it")
+        Check(Not Pricing.IsNoCharge(Nothing), "no charge: nothing is not it")
+
+        Dim settings As New AppSettings() With {.PriceBw = 0.1D, .PriceColor = 0.25D}
+        CheckEq(Pricing.PriceFor(settings, "1", False), 0D, "no charge: B&W page costs nothing")
+        CheckEq(Pricing.PriceFor(settings, "1", True), 0D, "no charge: color page costs nothing")
+        CheckEq(Pricing.PriceFor(settings, " 1 ", True), 0D, "no charge: spaces do not make it billable")
+        CheckEq(Pricing.PriceFor(settings, "1001", False), 0.1D, "no charge: another number pays the B&W price")
+        CheckEq(Pricing.PriceFor(settings, "1001", True), 0.25D, "no charge: another number pays the color price")
+        CheckEq(Pricing.Total(500, Pricing.PriceFor(settings, "1", True)), 0D, "no charge: 500 color pages come to 0.00")
+
+        ' Saving an edited record: number 1 is always free, any other number is held to the allowed prices.
+        CheckEq(Pricing.RecordPrice("1", 0.5D), 0D, "no charge: a record moved to number 1 costs nothing")
+        CheckEq(Pricing.RecordPrice("2002", 0D), 0.01D, "no charge: a record moved off number 1 cannot stay free")
+        CheckEq(Pricing.RecordPrice("2002", 0.3D), 0.3D, "no charge: an ordinary record keeps its price")
+
+        ' The jobs are still kept, with their pages, and add nothing to what is billed.
+        Dim path As String = IO.Path.Combine(_tmp, "nocharge.db")
+        Using s As New Store(path)
+            Dim day As New DateTime(2026, 12, 8, 9, 0, 0)
+            s.AddJob(MakeJob("1", 12, False, Pricing.PriceFor(settings, "1", False), day, "office memo.docx"))
+            s.AddJob(MakeJob("1", 3, True, Pricing.PriceFor(settings, "1", True), day.AddHours(1), "poster.pdf"))
+            s.AddJob(MakeJob("1001", 10, False, Pricing.PriceFor(settings, "1001", False), day.AddHours(2), "Smith contract.docx"))
+        End Using
+        Using s As New Store(path)
+            Dim all As List(Of JobRecord) = s.GetJobs(Nothing, Nothing, "")
+            CheckEq(all.Count, 3, "no charge: all three jobs are in the log")
+            Dim free As List(Of JobRecord) = all.Where(Function(j) j.BillingNumber = "1").ToList()
+            CheckEq(free.Count, 2, "no charge: both jobs under number 1 are kept")
+            CheckEq(free.Sum(Function(j) j.Pages), 15, "no charge: their pages are kept")
+            CheckEq(free.Sum(Function(j) j.Total), 0D, "no charge: their total is 0.00")
+            Check(free.All(Function(j) j.PricePerPage = 0D), "no charge: price per page 0 survives being stored")
+
+            Dim sums As List(Of BillingSummary) = Store.Summarize(all)
+            Dim one As BillingSummary = sums.First(Function(x) x.BillingNumber = "1")
+            CheckEq(one.Jobs, 2, "no charge: summary counts the jobs")
+            CheckEq(one.BwPages, 12, "no charge: summary counts the B&W pages")
+            CheckEq(one.ColorPages, 3, "no charge: summary counts the color pages")
+            CheckEq(one.Amount, 0D, "no charge: summary amount is 0.00")
+            CheckEq(sums.Sum(Function(x) x.Amount), 1D, "no charge: only the billed client adds to the total")
+
+            Dim m As ClientMetrics = Store.Metrics(free)
+            CheckEq(m.Amount, 0D, "no charge: metrics amount")
+            CheckEq(m.AverageAmountPerJob, 0D, "no charge: metrics average amount")
+
+            Dim report As MonthReport = Store.BuildMonthReport(all, Store.NewNameMap(), New DateTime(2026, 12, 1))
+            CheckEq(report.Total.Amount, 1D, "no charge: month report total leaves it out")
+            CheckEq(report.Lines.First(Function(x) x.BillingNumber = "1").Amount, 0D, "no charge: month report line is 0.00")
+
+            Dim book As List(Of XlsxSheet) = JobExport.BuildMonthlyReport(all, Store.NewNameMap(), New DateTime(2026, 12, 1), New DateTime(2026, 12, 8, 9, 0, 0))
+            CheckEq(CDec(SummaryValue(book(0), "Amount to bill")), 1D, "no charge: month workbook amount to bill")
+            Dim xlsx As String = IO.Path.Combine(_tmp, "nocharge.xlsx")
+            XlsxWriter.Write(xlsx, book)
+            Check(New FileInfo(xlsx).Length > 0, "no charge: month workbook is written")
+        End Using
+    End Sub
 
     Private Sub TestStoreSettings()
         Dim path As String = IO.Path.Combine(_tmp, "settings.db")

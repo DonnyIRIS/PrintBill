@@ -134,6 +134,11 @@ Public Module Shots
                     Application.Run(New SettingsForm(settings, "listening now"))
                 Case "edit"
                     Application.Run(New EditRecordForm(s.GetJobs(Nothing, Nothing, "")(1), settings))
+                Case "edit-nocharge"
+                    Dim free As New JobRecord() With {
+                        .Id = 1, .PrintedAt = New DateTime(2026, 12, 8, 9, 30, 0), .Document = "Office memo.docx",
+                        .BillingNumber = Pricing.NoChargeBillingNumber, .Pages = 12, .IsColor = True, .PricePerPage = 0D, .Total = 0D}
+                    Application.Run(New EditRecordForm(free, settings))
                 Case "prompt-nohint"
                     Dim job As New HeldJob() With {
                         .Id = "x", .DataPath = dbPath, .Document = "", .WindowsPages = 0,

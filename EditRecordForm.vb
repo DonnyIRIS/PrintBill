@@ -19,7 +19,9 @@ Public Class EditRecordForm
     Private ReadOnly _lblTotal As New Label()
     Private ReadOnly _btnSave As Button = Ui.MakeButton("Save")
     Private ReadOnly _btnCancel As Button = Ui.MakeButton("Cancel")
+    Private ReadOnly _lblNoCharge As New Label()
     Private _loading As Boolean = True
+    Private _noCharge As Boolean
 
     Public Sub New(record As JobRecord, settings As AppSettings)
         _record = record
@@ -75,7 +77,15 @@ Public Class EditRecordForm
         _numPrice.Maximum = Pricing.MaxPrice
         _numPrice.Width = 80
         _numPrice.Value = Pricing.ClampPrice(record.PricePerPage)
-        root.Controls.Add(_numPrice, 1, 5)
+        _lblNoCharge.AutoSize = True
+        _lblNoCharge.ForeColor = SystemColors.GrayText
+        _lblNoCharge.Margin = New Padding(8, 6, 3, 6)
+        _lblNoCharge.Text = "billing number " & Pricing.NoChargeBillingNumber & " is not charged"
+        _lblNoCharge.Visible = False
+        Dim pricePanel As FlowLayoutPanel = Ui.MakeFlow(_numPrice, _lblNoCharge)
+        pricePanel.Margin = New Padding(0)
+        root.Controls.Add(pricePanel, 1, 5)
+        ShowNoCharge(Pricing.IsNoCharge(record.BillingNumber))
 
         root.Controls.Add(Ui.MakeLabel("Total:"), 0, 6)
         _lblTotal.AutoSize = True
@@ -93,6 +103,7 @@ Public Class EditRecordForm
         AcceptButton = _btnSave
         CancelButton = _btnCancel
 
+        AddHandler _txtBilling.TextChanged, AddressOf OnBillingChanged
         AddHandler _numPages.ValueChanged, Sub() UpdateTotal()
         AddHandler _numPrice.ValueChanged, Sub() UpdateTotal()
         AddHandler _optColor.CheckedChanged, AddressOf OnTypeChanged
@@ -107,8 +118,33 @@ Public Class EditRecordForm
     Private Sub OnTypeChanged(sender As Object, e As EventArgs)
         If _loading Then Return
         ' Switching type switches to today's price for that type; it can still be typed over.
-        _numPrice.Value = Pricing.ClampPrice(_settings.PriceFor(_optColor.Checked))
+        If Not _noCharge Then _numPrice.Value = Pricing.ClampPrice(_settings.PriceFor(_optColor.Checked))
         UpdateTotal()
+    End Sub
+
+    ''' <summary>Moving a record to the no-charge number makes it free; moving it away gives it today's price.</summary>
+    Private Sub OnBillingChanged(sender As Object, e As EventArgs)
+        If _loading Then Return
+        Dim free As Boolean = Pricing.IsNoCharge(_txtBilling.Text)
+        If free = _noCharge Then Return
+        ShowNoCharge(free)
+        If Not free Then _numPrice.Value = Pricing.ClampPrice(_settings.PriceFor(_optColor.Checked))
+        UpdateTotal()
+    End Sub
+
+    ''' <summary>Under the no-charge number the price is 0.00 and cannot be typed over.</summary>
+    Private Sub ShowNoCharge(free As Boolean)
+        _noCharge = free
+        If free Then
+            _numPrice.Minimum = 0D
+            _numPrice.Value = 0D
+        Else
+            Dim keep As Decimal = Pricing.ClampPrice(_numPrice.Value)
+            _numPrice.Minimum = Pricing.MinPrice
+            _numPrice.Value = keep
+        End If
+        _numPrice.Enabled = Not free
+        _lblNoCharge.Visible = free
     End Sub
 
     Private Sub UpdateTotal()
@@ -124,7 +160,7 @@ Public Class EditRecordForm
         _record.BillingNumber = _txtBilling.Text.Trim()
         _record.Pages = CInt(_numPages.Value)
         _record.IsColor = _optColor.Checked
-        _record.PricePerPage = Pricing.ClampPrice(_numPrice.Value)
+        _record.PricePerPage = Pricing.RecordPrice(_record.BillingNumber, _numPrice.Value)
         _record.Total = Pricing.Total(_record.Pages, _record.PricePerPage)
         DialogResult = DialogResult.OK
         Close()

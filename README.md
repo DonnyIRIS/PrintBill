@@ -73,7 +73,7 @@ Afterwards, print a test page to **Billing Printer**, then remove or rename the 
    - **Network printer at IP address** – enter the printer's IP and press **Test**.
    - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
-4. Under **3. Price per page**, check the Black & White and Color prices. They start at $0.10 and $0.25; each can be from $0.01 to $1.00 per page, in whole cents.
+4. Under **3. Price per page**, check the Black & White and Color prices. They start at $0.10 and $0.25; each can be from $0.01 to $1.00 per page, in whole cents. Billing number 1 is never charged, whatever the prices are.
 5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
 6. Under **5. Updates**, leave **Install new versions automatically** ticked.
 7. Press **Save**.
@@ -87,6 +87,8 @@ To script step 3 on many PCs, use **Copy setup commands** and run the copied Pow
 1. Print to **Billing Printer**.
 2. Enter the billing number, choose Black & White or Color, check the page count, press **Print**. When the billing number has a client name, the name shows under the box, so a mistyped number is noticed before it is billed.
 3. **Cancel print** discards the job; nothing prints and nothing is logged.
+
+**Billing number 1 is the no-charge number.** Use it for printing that no client pays for. The job prints as usual and is kept in the Print Log with its pages, but at $0.00: the prompt shows **$0.00 (no charge)**, and number 1 adds nothing to any total or report. Only exactly `1` works this way; `01`, `10` and `1001` are ordinary billing numbers. In **Edit record**, changing a job's billing number to 1 makes it free, and changing it away from 1 gives it today's price.
 
 ## Print Log
 
@@ -211,6 +213,7 @@ Each Windows user on each PC has their own database, and client names are part o
   - *Reported by Windows* for every other driver, including Canon's UFR II drivers, whose data format is not published. For this to be right, the Billing Printer must be set to **Start printing after last page is spooled** (Printer properties > Advanced). **Create Billing Printer** sets it; Settings warns if it is off.
   - When both are available and disagree, the prompt shows both numbers.
   - The number can always be corrected in the prompt. Pages are printed sides. A job of 250 pages or more asks "is that right?" before it prints.
+- **The billing box suggests earlier numbers but never fills them in**, so what is typed is what is billed. Pick a suggestion from the list to use it.
 - **Color or Black & White** is chosen by the person printing. PrintBill pre-selects it when the job says how it was sent.
 - **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
 - **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.

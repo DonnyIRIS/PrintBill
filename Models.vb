@@ -298,6 +298,27 @@ Public Module Pricing
         Return pricePerPage
     End Function
 
+    ''' <summary>The billing number for work nobody is billed for. Jobs under it are printed and logged at 0.00.</summary>
+    Public Const NoChargeBillingNumber As String = "1"
+
+    ''' <summary>True when the billing number is the no-charge number (exactly "1"; "01" and "10" are ordinary numbers).</summary>
+    Public Function IsNoCharge(billingNumber As String) As Boolean
+        If billingNumber Is Nothing Then Return False
+        Return String.Equals(billingNumber.Trim(), NoChargeBillingNumber, StringComparison.Ordinal)
+    End Function
+
+    ''' <summary>Price per page for a new job: today's price for its type, or nothing under the no-charge number.</summary>
+    Public Function PriceFor(settings As AppSettings, billingNumber As String, isColor As Boolean) As Decimal
+        If IsNoCharge(billingNumber) Then Return 0D
+        Return settings.PriceFor(isColor)
+    End Function
+
+    ''' <summary>Price per page to store on an edited record: nothing under the no-charge number, otherwise within the allowed range.</summary>
+    Public Function RecordPrice(billingNumber As String, pricePerPage As Decimal) As Decimal
+        If IsNoCharge(billingNumber) Then Return 0D
+        Return ClampPrice(pricePerPage)
+    End Function
+
     ''' <summary>Cost of a job: pages x price, rounded to cents (half rounds up).</summary>
     Public Function Total(pages As Integer, pricePerPage As Decimal) As Decimal
         Return Math.Round(CDec(pages) * pricePerPage, 2, MidpointRounding.AwayFromZero)
