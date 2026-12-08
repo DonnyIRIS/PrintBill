@@ -299,4 +299,52 @@ Public NotInheritable Class Spooler
         If p = IntPtr.Zero Then Return ""
         Return Marshal.PtrToStringUni(p)
     End Function
+
+    ' ------------------------------------------------- printers to choose from
+
+    ''' <summary>
+    ''' The printers installed in Windows, each with its driver, port and (when Windows reaches it through a
+    ''' plain network port) its address. With realOnly, entries that are not paper printers are left out.
+    ''' </summary>
+    Public Shared Function ListPrinters(billingQueueName As String, realOnly As Boolean) As List(Of RealPrinter)
+        Dim result As New List(Of RealPrinter)()
+        For Each name In InstalledPrinters()
+            Dim printer As RealPrinter = Describe(name)
+            If printer Is Nothing Then Continue For
+            If String.Equals(name, billingQueueName, StringComparison.OrdinalIgnoreCase) Then Continue For
+            If realOnly AndAlso Not PrinterChoice.LooksReal(printer.Name, printer.Driver, printer.Port, billingQueueName) Then Continue For
+            result.Add(printer)
+        Next
+        Return result
+    End Function
+
+    ''' <summary>One installed printer with its driver, port and network address. Nothing when Windows has no such printer.</summary>
+    Public Shared Function Describe(printerName As String) As RealPrinter
+        Dim details As PrinterDetails = GetDetails(printerName)
+        If details Is Nothing Then Return Nothing
+        Dim printer As New RealPrinter() With {.Name = details.Name, .Driver = details.Driver, .Port = details.Port}
+        Try
+            ' A "Standard TCP/IP" port keeps the printer's address here.
+            Using key As Microsoft.Win32.RegistryKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                "SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\" & details.Port)
+                If key IsNot Nothing Then
+                    Dim host As String = TryCast(key.GetValue("HostName"), String)
+                    If String.IsNullOrWhiteSpace(host) Then host = TryCast(key.GetValue("IPAddress"), String)
+                    Dim portNumber As Integer = 9100
+                    Dim rawNumber As Object = key.GetValue("PortNumber")
+                    If rawNumber IsNot Nothing Then portNumber = Convert.ToInt32(rawNumber)
+                    Dim protocol As Integer = 1
+                    Dim rawProtocol As Object = key.GetValue("Protocol")
+                    If rawProtocol IsNot Nothing Then protocol = Convert.ToInt32(rawProtocol)
+                    If PrinterChoice.IsUsableAddress(host, portNumber, protocol = 1) Then
+                        printer.Host = host.Trim()
+                        printer.HostPort = portNumber
+                    End If
+                End If
+            End Using
+        Catch
+            ' No address to be had: the printer is reached through its Windows entry instead.
+        End Try
+        Return printer
+    End Function
 End Class

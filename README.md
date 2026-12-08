@@ -20,7 +20,23 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 
 ## Set up a PC in one command
 
-Sign in as the person who prints (not "as administrator"), open PowerShell, and paste this one line after replacing the two values in angle brackets:
+Sign in as the person who prints, open a normal PowerShell window (not "as administrator"), and paste this one line. There is nothing to fill in:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1)))
+```
+
+It installs the newest release and starts PrintBill, which opens a small window: **Which printer do client jobs print on?** Pick the office printer from the list and press **Set up**. Windows asks for an administrator once, PrintBill creates the Billing Printer, and the PC is ready. The list leaves out things that are not paper printers (PDF, XPS, OneNote, fax); tick **Show every printer on this PC** if the right one is missing.
+
+PrintBill reaches the chosen printer straight at its network address when Windows knows it, and otherwise through the printer's own Windows entry, which also works for USB, shared and maker-specific connections. In that second case the original printer entry has to stay installed.
+
+To skip the question, name the printer on the line, exactly as Windows shows it under Printers & scanners:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -Printer "<name of the real printer in Windows>"
+```
+
+For full control (a specific address, a different driver source), replace the two values in angle brackets:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp <printer IP address> -DriverFrom "<name of the real printer in Windows>"
@@ -46,13 +62,13 @@ The script is a wrapper around the program's own unattended setup, which can be 
 PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.25 "/driver:Name of the real printer"
 ```
 
-Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.25`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
+Options: `/realprinter:Name` (the simplest: reach this installed printer and create the Billing Printer from it), `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.25`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
 
 Afterwards, print a test page to **Billing Printer**, then remove or rename the direct printer entry so people cannot print around PrintBill.
 
 ## Set up a PC by hand
 
-1. Copy `PrintBill.exe` to the PC and run it. Settings opens the first time.
+1. Copy `PrintBill.exe` to the PC and run it. The first time, it asks which printer client jobs print on; choose **More settings…** there to open the full Settings window described below.
 2. Under **1. Real printer**, choose one:
    - **Network printer at IP address** – enter the printer's IP and press **Test**.
    - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).

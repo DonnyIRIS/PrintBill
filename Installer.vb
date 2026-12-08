@@ -242,10 +242,11 @@ Public NotInheritable Class Installer
     Private Shared Function RunUnattended(options As SetupOptions, log As List(Of String)) As Integer
         ' Check the printer named for the driver before touching anything, so a mistyped name changes nothing.
         Dim driverSource As Spooler.PrinterDetails = Nothing
-        If options.DriverFrom IsNot Nothing Then
-            driverSource = Spooler.GetDetails(options.DriverFrom)
+        Dim driverName As String = If(options.RealPrinterName, options.DriverFrom)
+        If driverName IsNot Nothing Then
+            driverSource = Spooler.GetDetails(driverName)
             If driverSource Is Nothing OrElse String.IsNullOrEmpty(driverSource.Driver) Then
-                log.Add("ERROR: There is no installed printer named """ & options.DriverFrom & """ to take the driver from.")
+                log.Add("ERROR: There is no installed printer named """ & driverName & """.")
                 Dim installed As List(Of String) = Spooler.InstalledPrinters()
                 log.Add(If(installed.Count = 0, "No printers are installed on this PC.", "Printers installed on this PC: " & String.Join("; ", installed)))
                 log.Add("Nothing was changed.")
@@ -266,10 +267,14 @@ Public NotInheritable Class Installer
         Using store As New Store(AppPaths.DatabasePath)
             settings = store.LoadSettings()
             options.ApplyTo(settings)
+            If options.RealPrinterName IsNot Nothing Then
+                Dim chosen As RealPrinter = Spooler.Describe(options.RealPrinterName)
+                If chosen IsNot Nothing Then PrinterChoice.ApplyTo(settings, chosen)
+            End If
             If options.Token IsNot Nothing Then settings.UpdateToken = Updater.Protect(options.Token)
             store.SaveSettings(settings)
         End Using
-        log.Add("Real printer: " & If(settings.IsConfigured, settings.TargetDescription, "(not set - open Settings to choose one)"))
+        log.Add("Real printer: " & If(settings.IsConfigured, settings.TargetDescription, "(not chosen yet - PrintBill asks when it starts)"))
         log.Add("Price per page: Black & White " & settings.PriceBw.ToString("0.00##", Globalization.CultureInfo.InvariantCulture) &
                 ", Color " & settings.PriceColor.ToString("0.00##", Globalization.CultureInfo.InvariantCulture))
         log.Add("Updates: " & If(settings.UpdateAuto, "automatic", "off") & " from " & settings.UpdateRepo &

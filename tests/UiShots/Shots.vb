@@ -2,6 +2,7 @@ Option Strict On
 Imports System
 Imports System.Collections.Generic
 Imports System.IO
+Imports System.Linq
 Imports System.Windows.Forms
 Imports PrintBill
 
@@ -100,6 +101,30 @@ Public Module Shots
                     Dim stored As String = Updater.Protect("github_pat_example")
                     Console.WriteLine("PROTECT differs=" & (stored <> "github_pat_example").ToString() & " roundtrip=" & (Updater.Unprotect(stored) = "github_pat_example").ToString() &
                                       " empty=[" & Updater.Protect("  ") & "] garbage=[" & Updater.Unprotect("not base64!") & "]")
+                Case "firstrun", "firstrun-none"
+                    ' The first-start question with the printers of a typical office PC (or none at all).
+                    Dim all As New List(Of RealPrinter) From {
+                        New RealPrinter() With {.Name = "ET-4850 Series(Network)", .Driver = "EPSON ET-4850 Series", .Port = "EP37D06B:ET-4850 SERIES"},
+                        New RealPrinter() With {.Name = "Front Office LaserJet", .Driver = "HP Universal Printing PCL 6", .Port = "IP_192.168.1.50", .Host = "192.168.1.50"},
+                        New RealPrinter() With {.Name = "Microsoft Print to PDF", .Driver = "Microsoft Print To PDF", .Port = "PORTPROMPT:"},
+                        New RealPrinter() With {.Name = "OneNote (Desktop)", .Driver = "Send to Microsoft OneNote 16 Driver", .Port = "nul:"}}
+                    If what = "firstrun-none" Then all.Clear()
+                    Dim real As List(Of RealPrinter) = all.Where(Function(p) PrinterChoice.LooksReal(p.Name, p.Driver, p.Port, "Billing Printer")).ToList()
+                    Dim first As New FirstRunForm(New AppSettings(), real, all,
+                                                  Function(printer As RealPrinter, updated As AppSettings) As String
+                                                      Console.WriteLine("CREATE " & printer.Name & " | " & printer.Driver & " | " & updated.TargetMode & " | " & updated.TargetDescription)
+                                                      Return ""
+                                                  End Function)
+                    Application.Run(first)
+                    Console.WriteLine("RESULT " & first.DialogResult.ToString() & " more=" & first.MoreSettingsRequested.ToString() &
+                                      If(first.Result Is Nothing, "", " target=" & first.Result.TargetDescription))
+                Case "printers"
+                    For Each p In Spooler.ListPrinters("Billing Printer", False)
+                        Console.WriteLine("ALL  | " & p.Name & " | " & p.Driver & " | " & p.Port & " | " & p.Host & If(p.Host.Length > 0, ":" & p.HostPort.ToString(), ""))
+                    Next
+                    For Each p In Spooler.ListPrinters("Billing Printer", True)
+                        Console.WriteLine("REAL | " & p.Name & " | " & p.Driver & " | " & p.Port & " | " & p.Host & If(p.Host.Length > 0, ":" & p.HostPort.ToString(), ""))
+                    Next
                 Case "export"
                     Dim start As New ExportOptions() With {.FromDate = New Date(2026, 12, 1), .ToDate = New Date(2026, 12, 31)}
                     start.BillingNumbers.Add("1001")

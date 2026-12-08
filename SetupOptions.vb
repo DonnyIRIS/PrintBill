@@ -7,7 +7,9 @@ Imports System.Globalization
 
 ''' <summary>
 ''' The choices given to "PrintBill.exe /install", which sets a PC up in one go without showing a window:
-'''   /printer:192.168.1.50          the real printer's IP address (add :port when it is not 9100)
+'''   /realprinter:Name              the installed printer client jobs print on: PrintBill works out how to reach it
+'''                                  and creates the Billing Printer with its driver (the simplest choice)
+'''   /printer:192.168.1.50          or: the real printer's IP address (add :port when it is not 9100)
 '''   /windowsprinter:Name           or: release through this installed Windows printer instead
 '''   /bw:0.10  /color:0.25          price per page, 0.01 to 1.00 (a new PC starts at these two)
 '''   /driver:Name                   create the Billing Printer with the same driver as this installed printer
@@ -23,6 +25,8 @@ Public Class SetupOptions
     Public Property TargetHost As String
     Public Property TargetPort As Integer?
     Public Property TargetPrinter As String
+    ''' <summary>Installed printer to bill for: sets where jobs are released and the Billing Printer's driver in one go.</summary>
+    Public Property RealPrinterName As String
     Public Property PriceBw As Decimal?
     Public Property PriceColor As Decimal?
     ''' <summary>Installed printer whose driver the Billing Printer should use. Nothing = do not create it.</summary>
@@ -64,6 +68,8 @@ Public Class SetupOptions
                     o.NoStart = True
                 Case "printer"
                     ReadPrinter(o, value)
+                Case "realprinter"
+                    If value.Length = 0 Then o.Errors.Add("/realprinter needs the printer's name") Else o.RealPrinterName = value
                 Case "windowsprinter"
                     If value.Length = 0 Then o.Errors.Add("/windowsprinter needs the printer's name") Else o.TargetPrinter = value
                 Case "bw"
@@ -91,6 +97,9 @@ Public Class SetupOptions
             End Select
         Next
         If o.TargetHost IsNot Nothing AndAlso o.TargetPrinter IsNot Nothing Then o.Errors.Add("Give /printer or /windowsprinter, not both")
+        If o.RealPrinterName IsNot Nothing AndAlso (o.TargetHost IsNot Nothing OrElse o.TargetPrinter IsNot Nothing OrElse o.DriverFrom IsNot Nothing) Then
+            o.Errors.Add("/realprinter does the work of /printer, /windowsprinter and /driver; give it on its own")
+        End If
         Return o
     End Function
 

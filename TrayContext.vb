@@ -31,6 +31,7 @@ Public Class TrayContext
     Private _settingsOpen As Boolean
     Private _currentPrompt As PromptForm
     Private _currentSettings As SettingsForm
+    Private _currentFirstRun As FirstRunForm
 
     ' Self-update
     Private ReadOnly _updateTimer As New Timer()
@@ -107,7 +108,7 @@ Public Class TrayContext
         _updateTimer.Start()
 
         If Not _settings.IsConfigured Then
-            Post(Sub() ShowSettings())
+            Post(Sub() ShowFirstRun())
         Else
             If openLog Then Post(Sub() ShowLog())
             If _waiting.Count > 0 Then Post(Sub() ShowNextPrompt())
@@ -314,6 +315,57 @@ Public Class TrayContext
         _logForm.TopMost = True
         _logForm.TopMost = False
         _logForm.Activate()
+    End Sub
+
+    ''' <summary>
+    ''' A PC that has no printer chosen yet is asked one question: which printer do client jobs print on?
+    ''' The answer sets the real printer and creates the Billing Printer.
+    ''' </summary>
+    Private Sub ShowFirstRun()
+        If _settingsOpen OrElse _exiting Then Return
+        Dim wantsSettings As Boolean = False
+        _settingsOpen = True
+        Try
+            Dim queue As String = _settings.BillingQueueName
+            Using f As New FirstRunForm(_settings, Spooler.ListPrinters(queue, True), Spooler.ListPrinters(queue, False),
+                                        Function(printer As RealPrinter, updated As AppSettings) As String
+                                            Dim message As String = ""
+                                            If PrinterSetup.CreateBillingPrinter(updated.BillingQueueName, printer.Driver, updated.ListenPort, message) Then Return ""
+                                            Return message
+                                        End Function)
+                _currentFirstRun = f
+                Dim result As DialogResult = f.ShowDialog()
+                _currentFirstRun = Nothing
+                If _exiting Then
+                    ExitNow()
+                    Return
+                End If
+                wantsSettings = f.MoreSettingsRequested
+                If result = DialogResult.OK AndAlso f.Result IsNot Nothing Then
+                    _settings = f.Result
+                    Try
+                        _store.SaveSettings(_settings)
+                    Catch ex As Exception
+                        Ui.Warn(Nothing, "The settings could not be saved: " & ex.Message)
+                    End Try
+                    If _listener Is Nothing Then StartListener(False)
+                    UpdateTray()
+                    Ui.Info(Nothing, "PrintBill is ready." & Environment.NewLine & Environment.NewLine &
+                                     "Print to """ & _settings.BillingQueueName & """ whenever a job should be billed. PrintBill will ask for the billing number." &
+                                     Environment.NewLine & Environment.NewLine &
+                                     "Its icon is near the clock (it may be under the ^ arrow). Right-click it for the print log, settings and updates.")
+                End If
+            End Using
+        Finally
+            _settingsOpen = False
+            _currentFirstRun = Nothing
+        End Try
+        If _exiting Then Return
+        If wantsSettings Then
+            Post(Sub() ShowSettings())
+        ElseIf _waiting.Count > 0 Then
+            Post(Sub() ShowNextPrompt())
+        End If
     End Sub
 
     Private Sub ShowSettings()
@@ -590,6 +642,11 @@ Public Class TrayContext
         Dim settingsWindow As SettingsForm = _currentSettings
         If settingsWindow IsNot Nothing Then
             settingsWindow.Close()
+            Return
+        End If
+        Dim firstRun As FirstRunForm = _currentFirstRun
+        If firstRun IsNot Nothing Then
+            firstRun.Close()
             Return
         End If
 

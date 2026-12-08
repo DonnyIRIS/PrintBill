@@ -25,6 +25,7 @@
     <Compile Include="..\..\ExportOptions.vb" Link="Core\ExportOptions.vb" />
     <Compile Include="..\..\UpdateCheck.vb" Link="Core\UpdateCheck.vb" />
     <Compile Include="..\..\SetupOptions.vb" Link="Core\SetupOptions.vb" />
+    <Compile Include="..\..\PrinterChoice.vb" Link="Core\PrinterChoice.vb" />
   </ItemGroup>
 
 </Project>

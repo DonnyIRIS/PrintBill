@@ -51,6 +51,7 @@ Public Module Tests
         Run("monthly report", AddressOf TestMonthReport)
         Run("update rules", AddressOf TestUpdateCheck)
         Run("unattended setup options", AddressOf TestSetupOptions)
+        Run("choosing the real printer", AddressOf TestPrinterChoice)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
@@ -1581,5 +1582,66 @@ Public Module Tests
         CheckEq(s.UpdateRepo, "DonnyIRIS/PrintBill", "apply: repository")
         CheckEq(s.BillingQueueName, "Q", "apply: Billing Printer name")
         CheckEq(s.ListenPort, 9300, "apply: listening port")
+    End Sub
+
+    Private Sub TestPrinterChoice()
+        Const Q As String = "Billing Printer"
+        ' The printers on a real office PC, and which of them are worth offering.
+        Check(PrinterChoice.LooksReal("ET-4850 Series(Network)", "EPSON ET-4850 Series", "EP37D06B:ET-4850 SERIES", Q), "an Epson on its own kind of port is offered")
+        Check(PrinterChoice.LooksReal("Front Office LaserJet", "HP Universal Printing PCL 6", "IP_192.168.1.50", Q), "a network laser printer is offered")
+        Check(PrinterChoice.LooksReal("Canon iR-ADV C5535", "Canon Generic Plus UFR II", "WSD-1f2e3d4c", Q), "a WSD printer is offered")
+        Check(PrinterChoice.LooksReal("Xerox VersaLink", "Xerox Global Print Driver PS", "USB001", Q), "a USB printer is offered")
+        Check(PrinterChoice.LooksReal("Reception", "Brother HL-L2350DW series", "\\SERVER\Reception", Q), "a shared printer is offered")
+        Check(Not PrinterChoice.LooksReal("Microsoft Print to PDF", "Microsoft Print To PDF", "PORTPROMPT:", Q), "Print to PDF is not offered")
+        Check(Not PrinterChoice.LooksReal("Microsoft XPS Document Writer", "Microsoft XPS Document Writer v4", "PORTPROMPT:", Q), "the XPS writer is not offered")
+        Check(Not PrinterChoice.LooksReal("OneNote (Desktop)", "Send to Microsoft OneNote 16 Driver", "nul:", Q), "OneNote is not offered")
+        Check(Not PrinterChoice.LooksReal("Snagit", "Snagit Printer Driver", "C:\ProgramData\TechSmith\Snagit\PrinterPortFile", Q), "a screen-capture printer is not offered")
+        Check(Not PrinterChoice.LooksReal("TS PDF Generator", "Amyuni Document Converter 550", "nul:", Q), "a PDF generator is not offered")
+        Check(Not PrinterChoice.LooksReal("Fax", "Microsoft Shared Fax Driver", "SHRFAX:", Q), "Fax is not offered")
+        Check(Not PrinterChoice.LooksReal("Billing Printer", "EPSON ET-4850 Series", "PrintBill_9101", Q), "the Billing Printer itself is not offered")
+        Check(Not PrinterChoice.LooksReal("billing printer", "X", "USB001", Q), "the Billing Printer is recognised whatever its capitals")
+        Check(Not PrinterChoice.LooksReal("Client Jobs", "EPSON ET-4850 Series", "PrintBill_9200", Q), "any printer pointed at PrintBill is not offered")
+        Check(Not PrinterChoice.LooksReal("", "X", "USB001", Q), "a printer without a name is not offered")
+        Check(PrinterChoice.LooksReal("Office", Nothing, Nothing, Nothing), "missing details do not hide a printer")
+
+        ' How the chosen printer is reached.
+        Dim s As New AppSettings() With {.PriceBw = 0.1D, .PriceColor = 0.25D}
+        Check(Not s.IsConfigured, "a new PC has no printer chosen")
+        PrinterChoice.ApplyTo(s, New RealPrinter() With {.Name = "Front Office LaserJet", .Driver = "HP", .Port = "IP_192.168.1.50", .Host = " 192.168.1.50 ", .HostPort = 9100})
+        CheckEq(s.TargetMode, AppSettings.ModeIp, "choice: a printer with a known address is reached directly")
+        CheckEq(s.TargetHost, "192.168.1.50", "choice: address, trimmed")
+        CheckEq(s.TargetPort, 9100, "choice: port")
+        Check(s.IsConfigured, "choice: the PC now counts as set up")
+        PrinterChoice.ApplyTo(s, New RealPrinter() With {.Name = "Odd", .Host = "10.0.0.7", .HostPort = 0})
+        CheckEq(s.TargetPort, 9100, "choice: a nonsense port falls back to 9100")
+        PrinterChoice.ApplyTo(s, New RealPrinter() With {.Name = "ET-4850 Series(Network)", .Driver = "EPSON ET-4850 Series", .Port = "EP37D06B:ET-4850 SERIES"})
+        CheckEq(s.TargetMode, AppSettings.ModePrinter, "choice: a printer without a known address is reached through Windows")
+        CheckEq(s.TargetPrinter, "ET-4850 Series(Network)", "choice: Windows printer name")
+        Check(s.IsConfigured, "choice: set up through the Windows printer")
+        CheckEq(s.PriceColor, 0.25D, "choice: prices are left alone")
+
+        CheckEq(PrinterChoice.RouteText(New RealPrinter() With {.Name = "A", .Host = "192.168.1.50"}), "straight to the printer at 192.168.1.50", "route text: address on the usual port")
+        CheckEq(PrinterChoice.RouteText(New RealPrinter() With {.Name = "A", .Host = "192.168.1.50", .HostPort = 9101}), "straight to the printer at 192.168.1.50 (port 9101)", "route text: another port is mentioned")
+        Check(PrinterChoice.RouteText(New RealPrinter() With {.Name = "ET-4850"}).StartsWith("through the Windows printer ""ET-4850"""), "route text: through Windows")
+
+        Check(PrinterChoice.IsUsableAddress("192.168.1.50", 9100, True), "address: a plain network port is usable")
+        Check(PrinterChoice.IsUsableAddress("printer.office.local", 9100, True), "address: a host name is usable")
+        Check(Not PrinterChoice.IsUsableAddress("192.168.1.50", 515, False), "address: an LPR port is not used directly")
+        Check(Not PrinterChoice.IsUsableAddress("", 9100, True), "address: none")
+        Check(Not PrinterChoice.IsUsableAddress(Nothing, 9100, True), "address: Nothing")
+        Check(Not PrinterChoice.IsUsableAddress("127.0.0.1", 9101, True), "address: this PC itself is never the real printer")
+        Check(Not PrinterChoice.IsUsableAddress("localhost", 9101, True), "address: localhost is never the real printer")
+        Check(Not PrinterChoice.IsUsableAddress("192.168.1.50", 0, True), "address: port 0")
+        Check(Not PrinterChoice.IsUsableAddress("192.168.1.50", 70000, True), "address: port too high")
+
+        ' The one-option setup.
+        Dim o As SetupOptions = SetupOptions.Parse({"/install", "/realprinter:ET-4850 Series(Network)"})
+        CheckEq(o.Errors.Count, 0, "setup: /realprinter on its own is fine")
+        CheckEq(o.RealPrinterName, "ET-4850 Series(Network)", "setup: /realprinter keeps the name as written")
+        Check(SetupOptions.Parse({"/install", "/realprinter:"}).Errors.Count > 0, "setup refuses /realprinter without a name")
+        For Each extra In {"/printer:1.2.3.4", "/windowsprinter:X", "/driver:X"}
+            Check(SetupOptions.Parse({"/install", "/realprinter:A", extra}).Errors.Count > 0, "setup refuses /realprinter together with " & extra)
+        Next
+        CheckEq(SetupOptions.Parse({"/install", "/realprinter:A", "/bw:0.15", "/color:0.30"}).Errors.Count, 0, "setup: /realprinter goes with prices")
     End Sub
 End Module

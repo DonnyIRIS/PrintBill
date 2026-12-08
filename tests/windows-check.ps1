@@ -106,6 +106,44 @@ Start-Process -FilePath $installed -ArgumentList '/startup'
 Start-Sleep -Seconds 4
 Expect ((RunningCopies).Count -eq 1) "PrintBill is running again for the next checks"
 
+Step "1e. Choosing the real printer: a stand-in office printer, what PrintBill offers, and setup from its name alone"
+$office = 'Office Test Printer'
+$madePrinter = $false
+try {
+    Add-PrinterDriver -Name 'Generic / Text Only' -ErrorAction Stop
+    if (-not (Get-PrinterPort -Name 'IP_192.0.2.50' -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name 'IP_192.0.2.50' -PrinterHostAddress '192.0.2.50' -PortNumber 9100 -ErrorAction Stop }
+    if (-not (Get-Printer -Name $office -ErrorAction SilentlyContinue)) { Add-Printer -Name $office -DriverName 'Generic / Text Only' -PortName 'IP_192.0.2.50' -ErrorAction Stop }
+    $madePrinter = $true
+} catch {
+    Write-Host "  skip this machine would not take a test printer ($($_.Exception.Message))"
+}
+if ($madePrinter) {
+    $listOut = Join-Path $env:TEMP 'printbill-printers.txt'
+    $p = Start-Process -FilePath $Harness -ArgumentList @('printers', (Join-Path $env:TEMP 'unused.db')) -PassThru -RedirectStandardOutput $listOut -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: listing the printers did not finish" }
+    Get-Content $listOut | ForEach-Object { Write-Host "    $_" }
+    Expect (Select-String -Path $listOut -SimpleMatch "REAL | $office | Generic / Text Only | IP_192.0.2.50 | 192.0.2.50:9100" -Quiet) "the office printer is offered, with the address Windows has for it"
+    Expect (Select-String -Path $listOut -SimpleMatch 'ALL  | Microsoft Print to PDF' -Quiet) "Print to PDF is among all printers"
+    Expect (-not (Select-String -Path $listOut -SimpleMatch 'REAL | Microsoft Print to PDF' -Quiet)) "but is not offered as a real printer"
+
+    $code = Run $Exe @('/install', "`"/realprinter:$office`"") 240
+    Get-Content $log | ForEach-Object { Write-Host "    $_" }
+    Expect ($code -eq 0) "setup from the printer's name finished with code 0 (got $code)"
+    Expect (Select-String -Path $log -SimpleMatch 'Real printer: 192.0.2.50:9100' -Quiet) "jobs will be released straight to the printer's address"
+    $billing = Get-Printer -Name 'Billing Printer' -ErrorAction SilentlyContinue
+    Expect ($billing -ne $null) "the Billing Printer was created"
+    Expect ($billing.DriverName -eq 'Generic / Text Only') "it uses the office printer's driver ($($billing.DriverName))"
+    Expect ($billing.PortName -eq 'PrintBill_9101') "it prints to PrintBill's port ($($billing.PortName))"
+    $port = Get-PrinterPort -Name 'PrintBill_9101' -ErrorAction SilentlyContinue
+    Expect ($port.PrinterHostAddress -eq '127.0.0.1' -and $port.PortNumber -eq 9101) "that port is this PC, port 9101"
+    $queued = (Get-CimInstance Win32_Printer -Filter "Name='Billing Printer'").Queued
+    Expect ($queued -eq $true) "it spools the whole job first, so Windows knows the page count"
+    Expect (-not (Select-String -Path $listOut -SimpleMatch 'REAL | Billing Printer' -Quiet)) "the Billing Printer is never offered as the real printer"
+    Start-Sleep -Seconds 3
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is running"
+}
+
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }
 
 # ---------------------------------------------------------------- 2. the install script against the real repository

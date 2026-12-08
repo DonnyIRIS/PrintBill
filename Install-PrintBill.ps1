@@ -4,21 +4,27 @@
     checks it, installs it for the signed-in user, saves the settings and starts it.
 
 .DESCRIPTION
-    Run this as the person who prints (not "as administrator"): PrintBill installs per user.
-    Windows asks for an administrator once, only when -DriverFrom is given (to create the Billing Printer).
+    Run this as the person who prints, in a normal PowerShell window (not "as administrator"): PrintBill installs per user.
+    With no values at all, PrintBill starts and asks which printer client jobs print on, then sets itself up.
+    Windows asks for an administrator once, when the Billing Printer is created.
 
     After this, the PC keeps itself up to date from the same repository.
 
 .EXAMPLE
-    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -DriverFrom "HP LaserJet 4100 PCL6"
+    # The usual way: nothing to fill in. PrintBill asks which printer when it starts.
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1)))
 
 .EXAMPLE
-    # Without saving the script first (public repository):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50
+    # No question: name the printer as Windows shows it.
+    .\Install-PrintBill.ps1 -Printer "HP LaserJet 4100 PCL6"
+
+.EXAMPLE
+    # Full control: release to an IP address, take the Billing Printer's driver from a named printer, set prices.
+    .\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 -DriverFrom "HP LaserJet 4100 PCL6" -BwPrice 0.10 -ColorPrice 0.25
 
 .EXAMPLE
     # Private repository: pass an access token with read-only Contents access.
-    .\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50
+    .\Install-PrintBill.ps1 -Token github_pat_xxx
 #>
 [CmdletBinding()]
 param(
@@ -26,7 +32,10 @@ param(
     [string]$Token = "",
     # GitHub repository (owner/name) the program and its updates come from.
     [string]$Repo = "DonnyIRIS/PrintBill",
-    # The real printer's IP address (add :port when it is not 9100).
+    # The installed printer client jobs print on, by its name in Windows. PrintBill works out how to reach it and
+    # creates the Billing Printer with its driver. Left out, PrintBill asks which printer when it starts.
+    [string]$Printer = "",
+    # Instead of -Printer: the real printer's IP address (add :port when it is not 9100).
     [string]$PrinterIp = "",
     # Or: release jobs through this installed Windows printer instead of an IP address.
     [string]$WindowsPrinter = "",
@@ -40,7 +49,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($PrinterIp -match '[<>]' -or $DriverFrom -match '[<>]' -or $WindowsPrinter -match '[<>]') { throw "Replace the example values in <angle brackets> with this office's real ones." }
+if ($Printer -match '[<>]' -or $PrinterIp -match '[<>]' -or $DriverFrom -match '[<>]' -or $WindowsPrinter -match '[<>]') { throw "Replace the example values in <angle brackets> with this office's real ones." }
 
 # PrintBill installs for whoever runs this. An administrator window opened with another account's password
 # would install it for that account, not for the person at the PC, so that case is stopped here.
@@ -95,6 +104,7 @@ try {
     if ($actual -ne $expected) { throw "The download does not match GitHub's checksum, so it was not used." }
 
     $arguments = @('/install')
+    if ($Printer)        { $arguments += "`"/realprinter:$Printer`"" }
     if ($PrinterIp)      { $arguments += "/printer:$PrinterIp" }
     if ($WindowsPrinter) { $arguments += "`"/windowsprinter:$WindowsPrinter`"" }
     if ($BwPrice)        { $arguments += "/bw:$BwPrice" }
@@ -111,7 +121,12 @@ try {
     $log = Join-Path $env:LOCALAPPDATA 'PrintBill\install-log.txt'
     if (Test-Path $log) { Get-Content $log | ForEach-Object { Write-Host "  $_" } }
     switch ($process.ExitCode) {
-        0 { Write-Host "Done. PrintBill $($release.tag_name) is installed and will keep itself up to date." -ForegroundColor Green }
+        0 {
+            Write-Host "Done. PrintBill $($release.tag_name) is installed and will keep itself up to date." -ForegroundColor Green
+            if (-not ($Printer -or $PrinterIp -or $WindowsPrinter) -and (Select-String -Path $log -SimpleMatch 'not chosen yet' -Quiet)) {
+                Write-Host "PrintBill is now asking which printer to use: answer the window that has opened." -ForegroundColor Green
+            }
+        }
         4 { Write-Warning "PrintBill $($release.tag_name) is installed and running, but the Billing Printer was not created. See the ERROR line above. It can also be created from PrintBill's Settings." }
         2 { throw "Nothing was changed: one of the values was not accepted. See the ERROR lines above, correct it and run this again." }
         default { throw "PrintBill setup did not finish (code $($process.ExitCode)). See the lines above." }
