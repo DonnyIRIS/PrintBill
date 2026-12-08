@@ -18,7 +18,33 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 - **Ready-made:** download `PrintBill.exe` from the newest entry under **Releases** of the GitHub repository (`DonnyIRIS/PrintBill`). Every change pushed to the repository is built and published there automatically.
 - **Build it yourself:** open `PrintBill.sln` in Visual Studio, choose **Release** and build. The file is `bin\Release\net48\PrintBill.exe`.
 
-## Set up a PC
+## Set up a PC in one command
+
+Sign in as the person who prints (not "as administrator"), open PowerShell, and run `Install-PrintBill.ps1` from the repository with that office's values:
+
+```powershell
+.\Install-PrintBill.ps1 -Token github_pat_xxx -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "Name of the real printer in Windows"
+```
+
+It downloads the newest release from GitHub, checks it against GitHub's checksum, installs it for that user with its icons, saves the settings and the token, creates the Billing Printer and starts PrintBill. From then on the PC updates itself.
+
+- `-Token` is needed only while the repository is private.
+- `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out to skip that step.
+- Use `-WindowsPrinter "Name"` instead of `-PrinterIp` to release jobs through an installed Windows printer (USB or shared).
+- Running it again later changes only what you pass; everything else is kept.
+- What it did is printed, and also kept in `%LOCALAPPDATA%\PrintBill\install-log.txt`.
+
+The script is a wrapper around the program's own unattended setup, which can be used directly when `PrintBill.exe` is already on the PC:
+
+```
+PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.50 "/driver:Name of the real printer" /token:github_pat_xxx
+```
+
+Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.50`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
+
+Afterwards, print a test page to **Billing Printer**, then remove or rename the direct printer entry so people cannot print around PrintBill.
+
+## Set up a PC by hand
 
 1. Copy `PrintBill.exe` to the PC and run it. Settings opens the first time.
 2. Under **1. Real printer**, choose one:
@@ -106,7 +132,7 @@ PrintBill keeps itself up to date from the GitHub repository.
 **How a change reaches every PC**
 
 1. A change is pushed to the `main` branch of `DonnyIRIS/PrintBill`.
-2. GitHub runs the tests, builds `PrintBill.exe` on Windows and publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about two minutes.
+2. GitHub runs the tests, builds `PrintBill.exe` on Windows, installs and updates it once on that Windows machine as a check, and only then publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about three minutes. If any check fails, nothing is published and the PCs stay as they are.
 3. Each installed PrintBill looks at the newest release a minute after it starts and then every 6 hours. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
 
 **Version numbers**
@@ -169,7 +195,9 @@ Each Windows user on each PC has their own database, and client names are part o
 ## Repository layout
 
 - Root: the Visual Studio solution and all program source files.
-- `.github/workflows/release.yml`: tests, builds and publishes a release on every push to `main`.
+- `.github/workflows/release.yml`: tests, builds, checks on Windows and publishes a release on every push to `main`.
+- `Install-PrintBill.ps1`: sets a PC up in one command.
+- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, and the self-update swap on a running copy.
 - `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export and the update rules (run on .NET 8, not part of the solution).
 - `tests/samples`: small print jobs in several printer languages, used by the tests.
 - `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.

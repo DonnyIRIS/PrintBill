@@ -69,9 +69,9 @@ jobs:
         run: dotnet build tests/UiShots -c Release
 
       # Real Windows: unattended install, the install script, and the self-update swap on a running copy.
+      # A failure here stops the release, so a version that cannot install or update itself never reaches a PC.
       - name: Check install and self-update on Windows
         shell: pwsh
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
