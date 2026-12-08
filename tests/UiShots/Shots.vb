@@ -42,6 +42,11 @@ Public Module Shots
                                             Next
                                         End Sub
                     Application.Run(f)
+                Case "export"
+                    Dim start As New ExportOptions() With {.FromDate = New Date(2026, 12, 1), .ToDate = New Date(2026, 12, 31)}
+                    start.BillingNumbers.Add("1001")
+                    start.BillingNumbers.Add("3310")
+                    Application.Run(New ExportForm(s.GetJobs(Nothing, Nothing, ""), start))
                 Case "settings"
                     Application.Run(New SettingsForm(settings, "listening now"))
                 Case "edit"

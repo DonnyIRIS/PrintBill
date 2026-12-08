@@ -22,6 +22,7 @@
     <Compile Include="..\..\PortListener.vb" Link="Core\PortListener.vb" />
     <Compile Include="..\..\Forwarder.vb" Link="Core\Forwarder.vb" />
     <Compile Include="..\..\XlsxWriter.vb" Link="Core\XlsxWriter.vb" />
+    <Compile Include="..\..\ExportOptions.vb" Link="Core\ExportOptions.vb" />
   </ItemGroup>
 
 </Project>

@@ -16,6 +16,8 @@ Public Class XlsxSheet
     Public Property Formats As String() = New String() {}
     ''' <summary>Per column width in characters; 0 or missing = default.</summary>
     Public Property Widths As Double() = New Double() {}
+    ''' <summary>Put Excel's filter and sort arrows on the header row.</summary>
+    Public Property AutoFilter As Boolean
     Public ReadOnly Property Rows As New List(Of Object())()
 End Class
 
@@ -165,7 +167,11 @@ Public NotInheritable Class XlsxWriter
             sb.Append("</row>")
             rowNumber += 1
         Next
-        sb.Append("</sheetData></worksheet>")
+        sb.Append("</sheetData>")
+        If data.AutoFilter AndAlso columnCount > 0 Then
+            sb.Append("<autoFilter ref=""A1:" & Ref(columnCount - 1, Math.Max(1, rowNumber - 1)) & """/>")
+        End If
+        sb.Append("</worksheet>")
         Return sb.ToString()
     End Function
 

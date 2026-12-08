@@ -39,10 +39,11 @@ Public Module Tests
         Run("hold queue restart", AddressOf TestHoldQueueRestart)
         Run("listener edge cases", AddressOf TestListenerEdges)
         Run("xlsx", AddressOf TestXlsx)
+        Run("export options", AddressOf TestExport)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
-        Console.WriteLine("xlsx written to: " & Path.Combine(_tmp, "export.xlsx"))
+        Console.WriteLine("xlsx written to: " & _tmp)
         Return If(_failed = 0, 0, 1)
     End Function
 
@@ -682,5 +683,107 @@ Public Module Tests
         Check(File.Exists(path) AndAlso New FileInfo(path).Length > 500, "xlsx file written")
         Dim head() As Byte = File.ReadAllBytes(path).Take(2).ToArray()
         CheckEq(Encoding.ASCII.GetString(head), "PK", "xlsx is a zip container")
+    End Sub
+    ' ----------------------------------------------------------------- export
+
+    Private Function Ids(rows As IEnumerable(Of JobRecord)) As String
+        Return String.Join(",", rows.Select(Function(r) r.Id.ToString()))
+    End Function
+
+    Private Sub TestExport()
+        Dim r1 As JobRecord = MakeJob("1001", 10, False, 0.1D, New DateTime(2026, 11, 30, 9, 0, 0), "Zeta.docx")
+        Dim r2 As JobRecord = MakeJob("200", 4, True, 0.5D, New DateTime(2026, 12, 1, 10, 0, 0), "alpha.pdf")
+        Dim r3 As JobRecord = MakeJob("1001", 2, True, 0.5D, New DateTime(2026, 12, 1, 8, 0, 0), "Beta.pdf")
+        Dim r4 As JobRecord = MakeJob("A10", 7, False, 0.1D, New DateTime(2026, 12, 15, 12, 0, 0), "Gamma.pdf")
+        Dim r5 As JobRecord = MakeJob("A9", 1, False, 0.1D, New DateTime(2026, 12, 31, 23, 59, 59), "delta.pdf")
+        Dim r6 As JobRecord = MakeJob("a9", 3, True, 0.5D, New DateTime(2027, 1, 1, 0, 0, 0), "Epsilon")
+        Dim rows As New List(Of JobRecord) From {r1, r2, r3, r4, r5, r6}
+        For i As Integer = 0 To rows.Count - 1
+            rows(i).Id = i + 1
+        Next
+        r2.UserName = "sam"
+        r4.UserName = "sam"
+
+        ' Number-aware ordering.
+        Check(JobExport.NaturalCompare("200", "1001") < 0, "natural order: 200 before 1001")
+        Check(JobExport.NaturalCompare("A9", "A10") < 0, "natural order: A9 before A10")
+        Check(JobExport.NaturalCompare("A10", "A9") > 0, "natural order: A10 after A9")
+        CheckEq(JobExport.NaturalCompare("a9", "A9"), 0, "natural order: case does not matter")
+        Check(JobExport.NaturalCompare("", "1") < 0, "natural order: blank first")
+        Check(JobExport.NaturalCompare("abc", "abd") < 0, "natural order: plain text")
+        Check(JobExport.NaturalCompare("2002-A", "2002-B") < 0, "natural order: mixed text")
+        CheckEq(JobExport.NaturalCompare(Nothing, ""), 0, "natural order: nothing equals blank")
+        Check(JobExport.NaturalCompare("99999999999999999999999", "100000000000000000000000") < 0, "natural order: numbers too long for an integer")
+
+        ' Defaults: everything, by billing number then date.
+        Dim o As New ExportOptions()
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,1,3,5,6,4", "default: all jobs by billing number then date")
+        CheckEq(Ids(rows), "1,2,3,4,5,6", "the original list is left in its own order")
+
+        ' Filters.
+        o = New ExportOptions() With {.FromDate = New Date(2026, 12, 1), .ToDate = New Date(2026, 12, 31)}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,3,5,4", "dates: both ends of the range are whole days")
+        o = New ExportOptions() With {.FromDate = New Date(2027, 1, 1)}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "6", "dates: from only")
+        o = New ExportOptions() With {.ToDate = New Date(2026, 11, 30)}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "1", "dates: to only")
+        o = New ExportOptions()
+        o.BillingNumbers.Add("a9")
+        CheckEq(Ids(JobExport.Apply(rows, o)), "5,6", "billing number: one number, any case")
+        o.BillingNumbers.Add(" 200 ")
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,5,6", "billing number: several numbers")
+        o = New ExportOptions() With {.TypeFilter = ExportTypeFilter.BwOnly}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "1,5,4", "type: B&W only")
+        o = New ExportOptions() With {.TypeFilter = ExportTypeFilter.ColorOnly}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,3,6", "type: color only")
+        o = New ExportOptions() With {.UserName = "SAM"}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,4", "user: any case")
+        o = New ExportOptions() With {.UserName = "pat", .SearchText = "pdf"}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "3,5", "user and text together")
+        o = New ExportOptions() With {.UserName = "sam", .TypeFilter = ExportTypeFilter.ColorOnly, .FromDate = New Date(2026, 12, 2)}
+        CheckEq(JobExport.Apply(rows, o).Count, 0, "filters that match nothing give an empty export")
+
+        ' Sorting.
+        o = New ExportOptions() With {.SortBy = ExportSortField.Total, .SortDescending = True, .ThenBy = ExportSortField.None}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,6,1,3,4,5", "sort: total, largest first (ties in date order)")
+        o = New ExportOptions() With {.SortBy = ExportSortField.PrintedAt, .SortDescending = True, .ThenBy = ExportSortField.None}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "6,5,4,2,3,1", "sort: date, newest first")
+        o = New ExportOptions() With {.SortBy = ExportSortField.PrintType, .ThenBy = ExportSortField.Pages, .ThenDescending = True}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "1,4,5,2,6,3", "sort: type, then pages largest first")
+        o = New ExportOptions() With {.SortBy = ExportSortField.Document, .ThenBy = ExportSortField.None}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "2,3,5,6,4,1", "sort: document A to Z, ignoring case")
+        o = New ExportOptions() With {.SortBy = ExportSortField.BillingNumber, .SortDescending = True, .ThenBy = ExportSortField.PrintedAt, .ThenDescending = True}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "4,6,5,3,1,2", "sort: billing number Z to A, then newest first")
+        o = New ExportOptions() With {.SortBy = ExportSortField.UserName, .ThenBy = ExportSortField.Pages}
+        CheckEq(Ids(JobExport.Apply(rows, o)), "5,3,6,1,2,4", "sort: user, then pages smallest first")
+
+        ' Sheets.
+        o = New ExportOptions()
+        Dim sorted As List(Of JobRecord) = JobExport.Apply(rows, o)
+        Dim sheets As List(Of XlsxSheet) = JobExport.BuildSheets(sorted, o, New DateTime(2026, 12, 7, 20, 0, 0))
+        CheckEq(String.Join("|", sheets.Select(Function(s) s.Name)), "Jobs|By billing number|By month|Export details", "sheets: all four")
+        Check(sheets(0).AutoFilter, "sheets: Jobs has filter arrows")
+        CheckEq(sheets(0).Rows.Count, 6, "sheets: every job is on the Jobs sheet")
+        CheckEq(CStr(sheets(0).Rows(0)(1)), "200", "sheets: Jobs follows the chosen order")
+        CheckEq(String.Join(",", sheets(1).Rows.Select(Function(x) CStr(x(0)))), "200,1001,A9,A10", "sheets: billing totals in number order, A9 and a9 together")
+        CheckEq(CDec(sheets(1).Rows(2)(6)), 1.6D, "sheets: A9 total covers both spellings")
+        CheckEq(sheets(2).Rows.Count, 3, "sheets: three months")
+        Dim details As Dictionary(Of String, String) = sheets(3).Rows.ToDictionary(Function(x) CStr(x(0)), Function(x) Convert.ToString(x(1), Globalization.CultureInfo.InvariantCulture))
+        CheckEq(details("Sorted by"), "Billing number (ascending), then Date (ascending)", "details: order recorded")
+        CheckEq(details("Billing numbers"), "All", "details: billing numbers recorded")
+        CheckEq(details("Jobs"), "6", "details: job count")
+        CheckEq(details("Total amount"), 6.3D.ToString("C2"), "details: total amount, shown as money")
+
+        o = New ExportOptions() With {.IncludeBillingTotals = False, .IncludeMonthTotals = False, .TypeFilter = ExportTypeFilter.ColorOnly}
+        o.BillingNumbers.Add("1001")
+        sorted = JobExport.Apply(rows, o)
+        sheets = JobExport.BuildSheets(sorted, o, DateTime.Now)
+        CheckEq(String.Join("|", sheets.Select(Function(s) s.Name)), "Jobs|Export details", "sheets: totals sheets can be left out")
+        CheckEq(sheets(0).Rows.Count, 1, "sheets: filtered export has only the matching job")
+
+        ' A real file for the read-back check, and an empty export must still be a valid file.
+        XlsxWriter.Write(Path.Combine(_tmp, "export-options.xlsx"), JobExport.BuildSheets(JobExport.Apply(rows, New ExportOptions()), New ExportOptions(), New DateTime(2026, 12, 7, 20, 0, 0)))
+        XlsxWriter.Write(Path.Combine(_tmp, "export-empty.xlsx"), JobExport.BuildSheets(New List(Of JobRecord)(), New ExportOptions(), DateTime.Now))
+        Check(File.Exists(Path.Combine(_tmp, "export-empty.xlsx")), "an export with no jobs still writes a file")
     End Sub
 End Module

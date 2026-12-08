@@ -445,7 +445,6 @@ Public Class LogForm
         Dim hasJob As Boolean = SelectedRecord() IsNot Nothing
         _btnEdit.Enabled = hasJob
         _btnDelete.Enabled = hasJob
-        _btnExport.Enabled = _shown.Count > 0
     End Sub
 
     Private Sub EditSelected()
@@ -476,49 +475,50 @@ Public Class LogForm
         Reload()
     End Sub
 
-    ''' <summary>Exports exactly what is on screen: the jobs shown, with totals by billing number and by month.</summary>
+    ''' <summary>
+    ''' Opens the export options (starting from what is on screen), then writes the Excel file.
+    ''' </summary>
     Private Sub Export()
+        Dim allRows As List(Of JobRecord)
+        Try
+            allRows = _store.GetJobs(Nothing, Nothing, "")
+        Catch ex As Exception
+            Ui.Warn(Me, "The print log could not be read: " & ex.Message)
+            Return
+        End Try
+        If allRows.Count = 0 Then
+            Ui.Info(Me, "There are no jobs in the print log yet, so there is nothing to export.")
+            Return
+        End If
+
+        Dim initial As New ExportOptions()
+        If _dtFrom.Checked Then initial.FromDate = _dtFrom.Value.Date
+        If _dtTo.Checked Then initial.ToDate = _dtTo.Value.Date
+        If _selectedBilling IsNot Nothing Then initial.BillingNumbers.Add(_selectedBilling)
+        initial.SearchText = _txtSearch.Text.Trim()
+
+        Dim options As ExportOptions
+        Dim rows As List(Of JobRecord)
+        Using f As New ExportForm(allRows, initial)
+            If f.ShowDialog(Me) <> DialogResult.OK Then Return
+            options = f.Result
+            rows = f.ResultRows
+        End Using
+
         Using dialog As New SaveFileDialog()
             dialog.Filter = "Excel workbook (*.xlsx)|*.xlsx"
-            Dim namePart As String = If(_selectedBilling Is Nothing, "", " " & SafeFileText(_selectedBilling))
+            Dim namePart As String = If(options.BillingNumbers.Count = 1, " " & SafeFileText(options.BillingNumbers(0)), "")
             dialog.FileName = "PrintBill" & namePart & " " & Date.Today.ToString("yyyy-MM-dd") & ".xlsx"
             dialog.OverwritePrompt = True
             If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
 
-            Dim jobs As New XlsxSheet() With {
-                .Name = "Jobs",
-                .Headers = New String() {"Date", "Billing number", "Document", "Pages", "Type", "Price per page", "Total", "User", "Computer", "Printer"},
-                .Formats = New String() {"datetime", "", "", "int", "", "price", "money", "", "", ""},
-                .Widths = New Double() {18, 18, 45, 8, 8, 14, 12, 14, 16, 24}}
-            For Each r In _shown
-                jobs.Rows.Add(New Object() {r.PrintedAt, r.BillingNumber, r.Document, r.Pages, r.ColorText, r.PricePerPage, r.Total, r.UserName, r.Computer, r.Printer})
-            Next
-
-            Dim byBilling As New XlsxSheet() With {
-                .Name = "By billing number",
-                .Headers = New String() {"Billing number", "Jobs", "B&W pages", "Color pages", "B&W amount", "Color amount", "Total"},
-                .Formats = New String() {"", "int", "int", "int", "money", "money", "money"},
-                .Widths = New Double() {22, 8, 12, 12, 14, 14, 14}}
-            For Each s In Store.Summarize(_shown)
-                byBilling.Rows.Add(New Object() {s.BillingNumber, s.Jobs, s.BwPages, s.ColorPages, s.BwAmount, s.ColorAmount, s.Amount})
-            Next
-
-            Dim byMonth As New XlsxSheet() With {
-                .Name = "By month",
-                .Headers = New String() {"Month", "Jobs", "B&W pages", "Color pages", "B&W amount", "Color amount", "Total"},
-                .Formats = New String() {"", "int", "int", "int", "money", "money", "money"},
-                .Widths = New Double() {18, 8, 12, 12, 14, 14, 14}}
-            For Each m In Store.SummarizeByMonth(_shown)
-                byMonth.Rows.Add(New Object() {m.Month.ToString("MMMM yyyy"), m.Jobs, m.BwPages, m.ColorPages, m.BwAmount, m.ColorAmount, m.Amount})
-            Next
-
             Try
-                XlsxWriter.Write(dialog.FileName, New List(Of XlsxSheet) From {jobs, byBilling, byMonth})
+                XlsxWriter.Write(dialog.FileName, JobExport.BuildSheets(rows, options, DateTime.Now))
             Catch ex As Exception
                 Ui.Warn(Me, "The file could not be written (is it open in Excel?): " & ex.Message)
                 Return
             End Try
-            If Ui.Confirm(Me, "Exported " & _shown.Count.ToString("N0") & If(_shown.Count = 1, " job to", " jobs to") & Environment.NewLine & dialog.FileName &
+            If Ui.Confirm(Me, "Exported " & rows.Count.ToString("N0") & If(rows.Count = 1, " job to", " jobs to") & Environment.NewLine & dialog.FileName &
                           Environment.NewLine & Environment.NewLine & "Open it now?") Then
                 Try
                     Process.Start(dialog.FileName)
