@@ -20,6 +20,7 @@ Public Class TrayContext
     Private ReadOnly _uiThread As New Control()
     Private ReadOnly _waiting As New Queue(Of HeldJob)()
     Private ReadOnly _retryTimer As New Timer()
+    Private _signal As InstanceSignal
 
     Private _settings As AppSettings
     Private _listener As PortListener
@@ -29,7 +30,8 @@ Public Class TrayContext
     Private _logForm As LogForm
     Private _settingsOpen As Boolean
 
-    Public Sub New()
+    ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
+    Public Sub New(openLog As Boolean)
         Directory.CreateDirectory(AppPaths.DataDir)
         _store = New Store(AppPaths.DatabasePath)
         _settings = _store.LoadSettings()
@@ -51,7 +53,14 @@ Public Class TrayContext
         _tray.Icon = Ui.AppIcon()
         _tray.ContextMenuStrip = menu
         _tray.Visible = True
-        AddHandler _tray.DoubleClick, Sub() ShowLog()
+        AddHandler _tray.MouseClick, Sub(sender As Object, e As MouseEventArgs)
+                                         If e.Button = MouseButtons.Left Then ShowLog()
+                                     End Sub
+
+        ' A later launch (desktop icon, Start Menu) asks this copy to open the Print Log.
+        _signal = New InstanceSignal(Sub(command)
+                                         If command = InstanceSignal.CommandShowLog Then Post(Sub() ShowLog())
+                                     End Sub)
 
         ' Jobs left from an earlier run are asked about again.
         For Each job In _hold.LoadPending()
@@ -68,8 +77,9 @@ Public Class TrayContext
 
         If Not _settings.IsConfigured Then
             Post(Sub() ShowSettings())
-        ElseIf _waiting.Count > 0 Then
-            Post(Sub() ShowNextPrompt())
+        Else
+            If openLog Then Post(Sub() ShowLog())
+            If _waiting.Count > 0 Then Post(Sub() ShowNextPrompt())
         End If
     End Sub
 
@@ -223,12 +233,15 @@ Public Class TrayContext
 
     Private Sub ShowLog()
         If _logForm Is Nothing OrElse _logForm.IsDisposed Then
-            _logForm = New LogForm(_store, Function() _settings)
+            _logForm = New LogForm(_store, Function() _settings, Sub() ShowSettings())
             _logForm.Show()
         Else
             If _logForm.WindowState = FormWindowState.Minimized Then _logForm.WindowState = FormWindowState.Normal
             _logForm.Reload()
         End If
+        ' Bring it in front of whatever the user was looking at.
+        _logForm.TopMost = True
+        _logForm.TopMost = False
         _logForm.Activate()
     End Sub
 
@@ -314,6 +327,7 @@ Public Class TrayContext
         If disposing Then
             StopListener()
             _retryTimer.Dispose()
+            If _signal IsNot Nothing Then _signal.Dispose()
             _tray.Dispose()
             _uiThread.Dispose()
             _store.Dispose()

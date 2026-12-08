@@ -170,6 +170,50 @@ Public NotInheritable Class Store
         Return map.Values.OrderBy(Function(x) x.BillingNumber, StringComparer.CurrentCultureIgnoreCase).ToList()
     End Function
 
+    ''' <summary>Totals per calendar month, newest month first.</summary>
+    Public Shared Function SummarizeByMonth(rows As IEnumerable(Of JobRecord)) As List(Of MonthSummary)
+        Dim map As New Dictionary(Of Date, MonthSummary)()
+        For Each r In rows
+            Dim key As New Date(r.PrintedAt.Year, r.PrintedAt.Month, 1)
+            Dim s As MonthSummary = Nothing
+            If Not map.TryGetValue(key, s) Then
+                s = New MonthSummary() With {.Month = key}
+                map(key) = s
+            End If
+            s.Jobs += 1
+            If r.IsColor Then
+                s.ColorPages += r.Pages
+                s.ColorAmount += r.Total
+            Else
+                s.BwPages += r.Pages
+                s.BwAmount += r.Total
+            End If
+        Next
+        Return map.Values.OrderByDescending(Function(x) x.Month).ToList()
+    End Function
+
+    ''' <summary>
+    ''' Rows where every word typed appears in the billing number, document or user name (any case).
+    ''' Blank text returns everything.
+    ''' </summary>
+    Public Shared Function Search(rows As IEnumerable(Of JobRecord), text As String) As List(Of JobRecord)
+        Dim words() As String = If(text, "").Split(New Char() {" "c, ControlChars.Tab}, StringSplitOptions.RemoveEmptyEntries)
+        If words.Length = 0 Then Return rows.ToList()
+        Dim result As New List(Of JobRecord)()
+        For Each r In rows
+            Dim haystack As String = r.BillingNumber & ControlChars.Lf & r.Document & ControlChars.Lf & r.UserName
+            Dim all As Boolean = True
+            For Each w In words
+                If haystack.IndexOf(w, StringComparison.CurrentCultureIgnoreCase) < 0 Then
+                    all = False
+                    Exit For
+                End If
+            Next
+            If all Then result.Add(r)
+        Next
+        Return result
+    End Function
+
     Private Shared Function ToRecord(row As Dictionary(Of String, Object)) As JobRecord
         Dim r As New JobRecord()
         r.Id = CLng(row("id"))

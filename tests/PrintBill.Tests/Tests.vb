@@ -181,6 +181,36 @@ Public Module Tests
             CheckEq(s1001.ColorAmount, 2D, "1001 color amount")
             CheckEq(s1001.Amount, 3D, "1001 amount")
 
+            ' Search: every word must appear somewhere in billing number, document or user.
+            CheckEq(Store.Search(all, "").Count, 4, "search: blank returns everything")
+            CheckEq(Store.Search(all, "   ").Count, 4, "search: spaces only returns everything")
+            CheckEq(Store.Search(all, "smith").Count, 2, "search: matches document, any case")
+            CheckEq(Store.Search(all, "smith exhibits").Count, 1, "search: all words must match")
+            CheckEq(Store.Search(all, "2002").Count, 1, "search: matches billing number")
+            CheckEq(Store.Search(all, "PAT").Count, 4, "search: matches user name")
+            CheckEq(Store.Search(all, "müller").Count, 1, "search: accents and case")
+            CheckEq(Store.Search(all, "pat zebra").Count, 0, "search: one missing word means no match")
+            CheckEq(Store.Search(all, "<v2> &").Count, 1, "search: symbols are plain text")
+
+            ' Totals by month.
+            Dim spread As New List(Of JobRecord) From {
+                MakeJob("A", 10, False, 0.1D, New DateTime(2026, 11, 30, 23, 59, 59)),
+                MakeJob("A", 5, True, 0.5D, New DateTime(2026, 12, 1, 0, 0, 0)),
+                MakeJob("B", 2, False, 0.1D, New DateTime(2026, 12, 31, 23, 59, 59)),
+                MakeJob("B", 1, True, 0.5D, New DateTime(2027, 1, 1, 0, 0, 0)),
+                MakeJob("B", 4, True, 0.5D, New DateTime(2025, 12, 15, 12, 0, 0))}
+            Dim months As List(Of MonthSummary) = Store.SummarizeByMonth(spread)
+            CheckEq(months.Count, 4, "by month: four separate months (same month in different years stays separate)")
+            CheckEq(months(0).Month, New Date(2027, 1, 1), "by month: newest first")
+            CheckEq(months(3).Month, New Date(2025, 12, 1), "by month: oldest last")
+            Dim dec As MonthSummary = months.First(Function(x) x.Month = New Date(2026, 12, 1))
+            CheckEq(dec.Jobs, 2, "by month: December 2026 jobs (both ends of the month included)")
+            CheckEq(dec.BwPages, 2, "by month: December bw pages")
+            CheckEq(dec.ColorPages, 5, "by month: December color pages")
+            CheckEq(dec.Amount, 2.7D, "by month: December amount")
+            CheckEq(months.Sum(Function(x) x.Amount), spread.Sum(Function(x) x.Total), "by month: months add up to the grand total")
+            CheckEq(Store.SummarizeByMonth(New List(Of JobRecord)()).Count, 0, "by month: no jobs, no months")
+
             ' Changing prices later must not touch what is already logged.
             settings.PriceBw = 9D
             settings.PriceColor = 9D

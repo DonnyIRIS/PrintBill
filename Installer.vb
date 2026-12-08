@@ -66,6 +66,18 @@ Public NotInheritable Class Installer
         End Get
     End Property
 
+    Private Shared ReadOnly Property DesktopShortcutPath As String
+        Get
+            Return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PrintBill Log.lnk")
+        End Get
+    End Property
+
+    Public Shared ReadOnly Property HasDesktopIcon As Boolean
+        Get
+            Return File.Exists(DesktopShortcutPath)
+        End Get
+    End Property
+
     Public Shared ReadOnly Property CurrentExe As String
         Get
             Return Assembly.GetExecutingAssembly().Location
@@ -84,12 +96,21 @@ Public NotInheritable Class Installer
         End Get
     End Property
 
-    ''' <summary>Copies PrintBill into the user's programs folder, adds a Start Menu shortcut and starts it with Windows.</summary>
+    ''' <summary>
+    ''' Copies PrintBill into the user's programs folder, adds Start Menu and desktop icons
+    ''' (both open the Print Log) and starts it with Windows.
+    ''' </summary>
     Public Shared Sub InstallForUser()
         Directory.CreateDirectory(InstallDir)
         If Not IsRunningInstalledCopy Then File.Copy(CurrentExe, InstalledExe, True)
-        CreateShortcut(ShortcutPath, InstalledExe)
+        CreateShortcut(ShortcutPath, InstalledExe, "PrintBill - print log and billing totals")
+        CreateShortcut(DesktopShortcutPath, InstalledExe, "Open the PrintBill print log and billing totals")
         SetStartWithWindows(True, InstalledExe)
+    End Sub
+
+    ''' <summary>Puts the "PrintBill Log" icon on this user's desktop. It opens the Print Log.</summary>
+    Public Shared Sub AddDesktopIcon()
+        CreateShortcut(DesktopShortcutPath, If(IsInstalled, InstalledExe, CurrentExe), "Open the PrintBill print log and billing totals")
     End Sub
 
     Public Shared Function GetStartWithWindows() As Boolean
@@ -108,7 +129,8 @@ Public NotInheritable Class Installer
         Using key As RegistryKey = Registry.CurrentUser.CreateSubKey(RunKey)
             If enabled Then
                 If String.IsNullOrEmpty(exePath) Then exePath = If(IsInstalled, InstalledExe, CurrentExe)
-                key.SetValue(RunValue, """" & exePath & """")
+                ' /startup = come up quietly in the tray; any other launch opens the Print Log.
+                key.SetValue(RunValue, """" & exePath & """ /startup")
             Else
                 key.DeleteValue(RunValue, False)
             End If
@@ -128,6 +150,10 @@ Public NotInheritable Class Installer
             If File.Exists(ShortcutPath) Then File.Delete(ShortcutPath)
         Catch
         End Try
+        Try
+            If File.Exists(DesktopShortcutPath) Then File.Delete(DesktopShortcutPath)
+        Catch
+        End Try
         If Directory.Exists(InstallDir) Then
             ' The running program cannot delete itself; let Windows remove the folder a moment after exit.
             Dim psi As New ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q """ & InstallDir & """") With {
@@ -138,7 +164,7 @@ Public NotInheritable Class Installer
         End If
     End Sub
 
-    Private Shared Sub CreateShortcut(linkPath As String, targetPath As String)
+    Private Shared Sub CreateShortcut(linkPath As String, targetPath As String, description As String)
         ' Windows Script Host creates .lnk files; called late-bound so no extra reference is needed.
         Dim shellType As Type = Type.GetTypeFromProgID("WScript.Shell")
         If shellType Is Nothing Then Return
@@ -147,7 +173,8 @@ Public NotInheritable Class Installer
         Dim linkType As Type = link.GetType()
         linkType.InvokeMember("TargetPath", BindingFlags.SetProperty, Nothing, link, New Object() {targetPath})
         linkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, Nothing, link, New Object() {Path.GetDirectoryName(targetPath)})
-        linkType.InvokeMember("Description", BindingFlags.SetProperty, Nothing, link, New Object() {"PrintBill - billing numbers for print jobs"})
+        linkType.InvokeMember("Description", BindingFlags.SetProperty, Nothing, link, New Object() {description})
+        linkType.InvokeMember("IconLocation", BindingFlags.SetProperty, Nothing, link, New Object() {targetPath & ",0"})
         linkType.InvokeMember("Save", BindingFlags.InvokeMethod, Nothing, link, Nothing)
     End Sub
 End Class

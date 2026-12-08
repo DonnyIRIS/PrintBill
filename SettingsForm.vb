@@ -35,6 +35,7 @@ Public Class SettingsForm
     Private ReadOnly _chkSample As New CheckBox()
     Private ReadOnly _btnInstall As Button = Ui.MakeButton("Install for this user")
     Private ReadOnly _btnUninstall As Button = Ui.MakeButton("Uninstall…")
+    Private ReadOnly _btnDesktopIcon As Button = Ui.MakeButton("Add desktop icon")
     Private ReadOnly _btnOpenFolder As Button = Ui.MakeButton("Open data folder")
 
     Private ReadOnly _btnSave As Button = Ui.MakeButton("Save")
@@ -158,7 +159,7 @@ Public Class SettingsForm
         _chkSample.Margin = New Padding(17, 3, 3, 3)
         _chkSample.Checked = settings.KeepSample
         root.Controls.Add(_chkSample)
-        Dim pcButtons As FlowLayoutPanel = Ui.MakeFlow(_btnInstall, _btnUninstall, _btnOpenFolder)
+        Dim pcButtons As FlowLayoutPanel = Ui.MakeFlow(_btnInstall, _btnDesktopIcon, _btnOpenFolder, _btnUninstall)
         pcButtons.Margin = New Padding(14, 4, 0, 0)
         root.Controls.Add(pcButtons)
         Dim dbHint As Label = Ui.MakeHint("Database: " & AppPaths.DatabasePath, WrapWidth)
@@ -184,6 +185,7 @@ Public Class SettingsForm
         AddHandler _btnCopy.Click, AddressOf OnCopyClick
         AddHandler _btnInstall.Click, AddressOf OnInstallClick
         AddHandler _btnUninstall.Click, AddressOf OnUninstallClick
+        AddHandler _btnDesktopIcon.Click, AddressOf OnDesktopIconClick
         AddHandler _btnOpenFolder.Click, AddressOf OnOpenFolderClick
         AddHandler _btnSave.Click, AddressOf OnSaveClick
         UpdateEnabled()
@@ -329,10 +331,23 @@ Public Class SettingsForm
             Installer.InstallForUser()
             _chkStartup.Checked = True
             Ui.Info(Me, "PrintBill is installed for this user:" & Environment.NewLine & Installer.InstalledExe & Environment.NewLine & Environment.NewLine &
-                    "It has a Start Menu shortcut and will start when you sign in." &
+                    "It has a ""PrintBill Log"" icon on the desktop and in the Start Menu, and will start when you sign in." &
                     If(Installer.IsRunningInstalledCopy, "", Environment.NewLine & "The copy you started is still the one running until then."))
         Catch ex As Exception
             Ui.Warn(Me, "PrintBill could not be installed: " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub OnDesktopIconClick(sender As Object, e As EventArgs)
+        Try
+            Installer.AddDesktopIcon()
+            If Installer.HasDesktopIcon Then
+                Ui.Info(Me, "A ""PrintBill Log"" icon is on the desktop. It opens the print log and billing totals.")
+            Else
+                Ui.Warn(Me, "Windows did not create the desktop icon.")
+            End If
+        Catch ex As Exception
+            Ui.Warn(Me, "The desktop icon could not be created: " & ex.Message)
         End Try
     End Sub
 

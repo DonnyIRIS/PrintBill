@@ -1,4 +1,4 @@
-# PrintBill v1.0.0
+# PrintBill v1.1.0
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -25,7 +25,7 @@ By Don Coulson.
    - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).
 3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
 4. Under **3. Price per page**, enter the Black & White and Color prices.
-5. Under **4. This PC**, press **Install for this user** so PrintBill starts at sign-in.
+5. Under **4. This PC**, press **Install for this user**. PrintBill then starts at sign-in and a **PrintBill Log** icon is put on the desktop and in the Start Menu.
 6. Press **Save**.
 7. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.
 8. Remove or rename the direct printer entry so people cannot print around PrintBill. (If jobs are released through an installed Windows printer, that entry has to stay.)
@@ -38,7 +38,17 @@ To script step 3 on many PCs, use **Copy setup commands** and run the copied Pow
 2. Enter the billing number, choose Black & White or Color, check the page count, press **Print**.
 3. **Cancel print** discards the job; nothing prints and nothing is logged.
 
-Right-click the PrintBill icon near the clock for **Print Log** and **Settings**. The log filters by date and billing number, shows totals per billing number, and exports to Excel.
+## Print Log
+
+Open it with the **PrintBill Log** icon on the desktop, or click the PrintBill icon near the clock.
+
+1. The four tiles show jobs, Black & White pages, color pages and the amount to bill for whatever is on screen.
+2. The list on the left totals each billing number. Click one to see only its jobs; click **All** to go back.
+3. **Search** narrows the list as you type (billing number, document or user).
+4. **Today**, **This month**, **Last month** and **All dates** set the period. It opens on this month.
+5. **Totals by month** shows pages and amounts per month.
+6. **Export to Excel** saves exactly what is on screen, with totals by billing number and by month.
+7. **Edit** and **Delete** fix a mistake in one record. **Settings** opens Settings.
 
 ## Where things are kept
 
@@ -47,6 +57,7 @@ Right-click the PrintBill icon near the clock for **Print Log** and **Settings**
 | Database (standard SQLite file) | `%LOCALAPPDATA%\PrintBill\PrintBill.db` |
 | Jobs waiting for a billing number | `%LOCALAPPDATA%\PrintBill\hold` |
 | Installed program | `%LOCALAPPDATA%\Programs\PrintBill` |
+| Desktop icon | `PrintBill Log` on the user's desktop (also **Add desktop icon** in Settings) |
 
 Each Windows user on each PC has their own database. Use **Export to Excel** to combine PCs.
 

@@ -2,11 +2,16 @@ Option Strict On
 Option Explicit On
 
 Imports System
+Imports System.Linq
 Imports System.Runtime.InteropServices
 Imports System.Threading
 Imports System.Windows.Forms
 
-''' <summary>PrintBill entry point. One copy per signed-in user; it lives in the notification area.</summary>
+''' <summary>
+''' PrintBill entry point. One copy per signed-in user; it lives in the notification area.
+'''   PrintBill.exe            starts PrintBill (if needed) and opens the Print Log
+'''   PrintBill.exe /startup   starts quietly at sign-in, tray icon only
+''' </summary>
 Public Module Program
 
     <DllImport("user32.dll")>
@@ -14,7 +19,7 @@ Public Module Program
     End Function
 
     <STAThread>
-    Public Sub Main()
+    Public Sub Main(args As String())
         Try
             SetProcessDPIAware()
         Catch
@@ -23,9 +28,15 @@ Public Module Program
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
 
+        Dim quietStart As Boolean = args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
+
+        ' Already running? Hand over to that copy: it opens the Print Log.
+        If InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return
+
         Dim createdNew As Boolean
         Using instanceLock As New Mutex(True, "PrintBill.SingleInstance", createdNew)
             If Not createdNew Then
+                ' Another copy holds the lock but did not answer (it is probably still starting up).
                 MessageBox.Show("PrintBill is already running. Look for its icon near the clock (it may be under the ^ arrow).",
                                 "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
@@ -40,7 +51,7 @@ Public Module Program
 
             Dim context As TrayContext
             Try
-                context = New TrayContext()
+                context = New TrayContext(Not quietStart)
             Catch ex As Exception
                 MessageBox.Show("PrintBill could not start: " & ex.Message, "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Error)
                 Return

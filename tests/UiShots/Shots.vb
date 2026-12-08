@@ -33,9 +33,9 @@ Public Module Shots
                             .Pages = pages, .IsColor = color, .PricePerPage = price, .Total = Pricing.Total(pages, price)})
                     Next
                 Case "log"
-                    Application.Run(New LogForm(s, Function() settings))
+                    Application.Run(New LogForm(s, Function() settings, Nothing))
                 Case "log-totals"
-                    Dim f As New LogForm(s, Function() settings)
+                    Dim f As New LogForm(s, Function() settings, Nothing)
                     AddHandler f.Shown, Sub()
                                             For Each c As Control In f.Controls
                                                 If TypeOf c Is TabControl Then DirectCast(c, TabControl).SelectedIndex = 1

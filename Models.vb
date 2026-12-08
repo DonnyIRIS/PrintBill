@@ -166,6 +166,23 @@ Public Class BillingSummary
     End Property
 End Class
 
+''' <summary>Totals for one calendar month.</summary>
+Public Class MonthSummary
+    ''' <summary>First day of the month.</summary>
+    Public Property Month As Date
+    Public Property Jobs As Integer
+    Public Property BwPages As Integer
+    Public Property ColorPages As Integer
+    Public Property BwAmount As Decimal
+    Public Property ColorAmount As Decimal
+
+    Public ReadOnly Property Amount As Decimal
+        Get
+            Return BwAmount + ColorAmount
+        End Get
+    End Property
+End Class
+
 Public Module Pricing
     ''' <summary>Cost of a job: pages x price, rounded to cents (half rounds up).</summary>
     Public Function Total(pages As Integer, pricePerPage As Decimal) As Decimal
