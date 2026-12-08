@@ -208,8 +208,8 @@ Public NotInheritable Class Installer
     ''' "PrintBill.exe /install ...": sets this PC up for the signed-in user without showing a window.
     ''' Saves the given settings, installs the program with its icons and start-with-Windows entry,
     ''' creates the Billing Printer when /driver is given, and starts PrintBill.
-    ''' Returns 0 when everything worked, 2 for a bad command line, 3 when the install failed,
-    ''' 4 when the install worked but the Billing Printer could not be created.
+    ''' Returns 0 when everything worked, 2 for a bad command line or a /driver printer that does not exist
+    ''' (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
     ''' </summary>
     Public Shared Function RunUnattended(args As String()) As Integer
         Dim log As New List(Of String)()
@@ -240,6 +240,19 @@ Public NotInheritable Class Installer
     End Function
 
     Private Shared Function RunUnattended(options As SetupOptions, log As List(Of String)) As Integer
+        ' Check the printer named for the driver before touching anything, so a mistyped name changes nothing.
+        Dim driverSource As Spooler.PrinterDetails = Nothing
+        If options.DriverFrom IsNot Nothing Then
+            driverSource = Spooler.GetDetails(options.DriverFrom)
+            If driverSource Is Nothing OrElse String.IsNullOrEmpty(driverSource.Driver) Then
+                log.Add("ERROR: There is no installed printer named """ & options.DriverFrom & """ to take the driver from.")
+                Dim installed As List(Of String) = Spooler.InstalledPrinters()
+                log.Add(If(installed.Count = 0, "No printers are installed on this PC.", "Printers installed on this PC: " & String.Join("; ", installed)))
+                log.Add("Nothing was changed.")
+                Return 2
+            End If
+        End If
+
         ' A copy that is running would keep the old settings and lock the program file.
         If InstanceSignal.Send(InstanceSignal.CommandStop) Then
             log.Add("Stopped the copy of PrintBill that was running.")
@@ -274,19 +287,13 @@ Public NotInheritable Class Installer
         End Try
 
         Dim code As Integer = 0
-        If options.DriverFrom IsNot Nothing Then
-            Dim source As Spooler.PrinterDetails = Spooler.GetDetails(options.DriverFrom)
-            If source Is Nothing OrElse String.IsNullOrEmpty(source.Driver) Then
-                log.Add("ERROR: There is no installed printer named """ & options.DriverFrom & """ to take the driver from. The Billing Printer was not created.")
-                code = 4
+        If driverSource IsNot Nothing Then
+            Dim message As String = ""
+            If PrinterSetup.CreateBillingPrinter(settings.BillingQueueName, driverSource.Driver, settings.ListenPort, message) Then
+                log.Add("Billing Printer: " & message.Replace(Environment.NewLine, " "))
             Else
-                Dim message As String = ""
-                If PrinterSetup.CreateBillingPrinter(settings.BillingQueueName, source.Driver, settings.ListenPort, message) Then
-                    log.Add("Billing Printer: " & message.Replace(Environment.NewLine, " "))
-                Else
-                    log.Add("ERROR: Billing Printer: " & message.Replace(Environment.NewLine, " "))
-                    code = 4
-                End If
+                log.Add("ERROR: Billing Printer: " & message.Replace(Environment.NewLine, " "))
+                code = 4
             End If
         Else
             log.Add("Billing Printer: not asked for (/driver was not given).")

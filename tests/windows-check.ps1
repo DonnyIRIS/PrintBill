@@ -43,6 +43,12 @@ $code = Run $Exe @('/install', '/bw:5', '/nosuchoption')
 Expect ($code -eq 2) "a bad command line is refused with code 2 (got $code)"
 Expect (-not (Test-Path $installed)) "and nothing was installed"
 
+$code = Run $Exe @('/install', '/printer:192.0.2.10', '/driver:NoSuchPrinterXYZ')
+Get-Content $log | ForEach-Object { Write-Host "    $_" }
+Expect ($code -eq 2) "a /driver printer that does not exist is refused with code 2 (got $code)"
+Expect (Select-String -Path $log -Pattern 'Printers installed on this PC|No printers are installed' -Quiet) "and the log lists the printers that are installed"
+Expect (-not (Test-Path $installed)) "and nothing was installed"
+
 $arguments = @('/install', '/printer:192.0.2.10', '/bw:0.12', '/color:0.55', "/repo:$Repo")
 if ($Token) { $arguments += "/token:$Token" }
 $code = Run $Exe $arguments

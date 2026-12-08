@@ -20,18 +20,21 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 
 ## Set up a PC in one command
 
-Sign in as the person who prints (not "as administrator"), open PowerShell, and paste this one line with that office's values:
+Sign in as the person who prints (not "as administrator"), open PowerShell, and paste this one line after replacing the two values in angle brackets:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp 192.168.1.50 -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "Name of the real printer in Windows"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -PrinterIp <printer IP address> -BwPrice 0.10 -ColorPrice 0.50 -DriverFrom "<name of the real printer in Windows>"
 ```
+
+For example `-PrinterIp 192.168.1.50` and `-DriverFrom "HP LaserJet 4100 PCL6"`. The printer's name is the one shown in Windows under Printers & scanners. If the name is not an installed printer, nothing is changed and the installed printers are listed.
 
 It fetches the setup script from this repository, which downloads the newest release, checks it against GitHub's checksum, installs it for that user with its icons, saves the settings, creates the Billing Printer and starts PrintBill. From then on the PC updates itself. Nothing has to be copied to the PC first and no password or token is involved.
 
 If you would rather keep the script on a USB stick or a share, save `Install-PrintBill.ps1` and run it with the same values: `.\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 ...`
 
 - `-Token` is only for a private repository (see Updates).
-- `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out to skip that step.
+- `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out when the PC already has a Billing Printer, or to skip that step.
+- A PC that already has an older PrintBill is simply brought up to date: the running copy is stopped and replaced, and its print log and settings are kept.
 - Use `-WindowsPrinter "Name"` instead of `-PrinterIp` to release jobs through an installed Windows printer (USB or shared).
 - Running it again later changes only what you pass; everything else is kept.
 - What it did is printed, and also kept in `%LOCALAPPDATA%\PrintBill\install-log.txt`.
@@ -42,7 +45,7 @@ The script is a wrapper around the program's own unattended setup, which can be 
 PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.50 "/driver:Name of the real printer"
 ```
 
-Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.50`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
+Options: `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.50`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
 
 Afterwards, print a test page to **Billing Printer**, then remove or rename the direct printer entry so people cannot print around PrintBill.
 

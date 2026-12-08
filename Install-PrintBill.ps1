@@ -40,6 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PrinterIp -match '[<>]' -or $DriverFrom -match '[<>]' -or $WindowsPrinter -match '[<>]') { throw "Replace the example values in <angle brackets> with this office's real ones." }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 if ($Repo -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$') { throw "Write the repository as owner/name, for example DonnyIRIS/PrintBill." }
@@ -88,8 +89,12 @@ try {
 
     $log = Join-Path $env:LOCALAPPDATA 'PrintBill\install-log.txt'
     if (Test-Path $log) { Get-Content $log | ForEach-Object { Write-Host "  $_" } }
-    if ($process.ExitCode -ne 0) { throw "PrintBill setup did not finish cleanly (code $($process.ExitCode)). See the lines above." }
-    Write-Host "Done. PrintBill $($release.tag_name) is installed and will keep itself up to date."
+    switch ($process.ExitCode) {
+        0 { Write-Host "Done. PrintBill $($release.tag_name) is installed and will keep itself up to date." -ForegroundColor Green }
+        4 { Write-Warning "PrintBill $($release.tag_name) is installed and running, but the Billing Printer was not created. See the ERROR line above. It can also be created from PrintBill's Settings." }
+        2 { throw "Nothing was changed: one of the values was not accepted. See the ERROR lines above, correct it and run this again." }
+        default { throw "PrintBill setup did not finish (code $($process.ExitCode)). See the lines above." }
+    }
 } finally {
     Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue
 }
