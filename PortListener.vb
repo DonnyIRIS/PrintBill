@@ -121,6 +121,13 @@ Public NotInheritable Class PortListener
         Loop
     End Sub
 
+    ''' <summary>True while a print job is arriving.</summary>
+    Public ReadOnly Property IsReceiving As Boolean
+        Get
+            Return _current IsNot Nothing
+        End Get
+    End Property
+
     Private Sub Receive(client As TcpClient)
         Dim job As HeldJob = _queue.NewJob()
         Dim partPath As String = HoldQueue.PartialPath(job)

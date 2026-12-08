@@ -49,6 +49,7 @@ Public Module Tests
         Run("export summary and charts", AddressOf TestExportSummary)
         Run("clients, search and metrics", AddressOf TestClients)
         Run("monthly report", AddressOf TestMonthReport)
+        Run("update rules", AddressOf TestUpdateCheck)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
@@ -1378,4 +1379,135 @@ Public Module Tests
         names("5008") = "Whitfield Estate"
         Return names
     End Function
+
+    Private Sub TestUpdateCheck()
+        ' ---- repository names: only owner/name can reach a web address
+        For Each good In {"DonnyIRIS/PrintBill", "a/b", "my-org/repo.name_1", "A1/x-y"}
+            Check(UpdateCheck.IsValidRepo(good), "repo name accepted: " & good)
+        Next
+        For Each bad In {"", " ", "PrintBill", "DonnyIRIS/", "/PrintBill", "a/b/c", "a b/c", "a/b c", "../x", "a/..", "a/.", "-a/b",
+                         "a/b?x=1", "a/b#c", "a/b%2F", "https://github.com/a/b", "a\b", "a/b" & vbLf}
+            Check(Not UpdateCheck.IsValidRepo(bad), "repo name refused: [" & bad.Replace(vbLf, "\n") & "]")
+        Next
+        Check(Not UpdateCheck.IsValidRepo(Nothing), "repo name refused: Nothing")
+        CheckEq(UpdateCheck.LatestReleaseUrl("https://api.github.com", "DonnyIRIS/PrintBill"), "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/latest", "latest release address")
+        CheckEq(UpdateCheck.LatestReleaseUrl("http://127.0.0.1:8080/", "a/b"), "http://127.0.0.1:8080/repos/a/b/releases/latest", "latest release address, base with a slash")
+        Dim threw As Boolean = False
+        Try
+            UpdateCheck.LatestReleaseUrl("https://api.github.com", "a/b/../../c")
+        Catch ex As ArgumentException
+            threw = True
+        End Try
+        Check(threw, "a bad repository name cannot be turned into an address")
+
+        ' ---- versions
+        CheckEq(UpdateCheck.ParseVersion("v1.7.12"), New Version(1, 7, 12), "tag v1.7.12")
+        CheckEq(UpdateCheck.ParseVersion("1.7.12"), New Version(1, 7, 12), "tag without v")
+        CheckEq(UpdateCheck.ParseVersion(" V2.0 "), New Version(2, 0, 0), "tag with two numbers")
+        For Each bad In {"", "v", "latest", "v1", "v1.7.x", "v1.7.3-beta", "1.7.3.4", "v1..3", "v-1.2.3", "v1.7.123456"}
+            Check(UpdateCheck.ParseVersion(bad) Is Nothing, "tag refused: [" & bad & "]")
+        Next
+        Check(UpdateCheck.ParseVersion(Nothing) Is Nothing, "tag refused: Nothing")
+        Check(UpdateCheck.IsNewer(New Version(1, 7, 1), New Version(1, 7, 0)), "1.7.1 is newer than 1.7.0")
+        Check(UpdateCheck.IsNewer(New Version(1, 8, 0), New Version(1, 7, 99)), "1.8.0 is newer than 1.7.99")
+        Check(UpdateCheck.IsNewer(New Version(1, 7, 10), New Version(1, 7, 9)), "1.7.10 is newer than 1.7.9 (numbers, not text)")
+        Check(Not UpdateCheck.IsNewer(New Version(1, 7, 0), New Version(1, 7, 0)), "the same version is not newer")
+        Check(Not UpdateCheck.IsNewer(New Version(1, 6, 5), New Version(1, 7, 0)), "an older version is never installed")
+        Check(Not UpdateCheck.IsNewer(New Version(1, 7), New Version(1, 7, 0, 0)), "1.7 equals 1.7.0.0")
+        Check(Not UpdateCheck.IsNewer(Nothing, New Version(1, 0)), "no version is not newer")
+
+        ' ---- reading GitHub's answer (shape of the real API, with fields PrintBill does not use)
+        Dim hash As String = New String("a"c, 64)
+        Dim json As String =
+            "{""url"":""https://api.github.com/repos/DonnyIRIS/PrintBill/releases/1"",""html_url"":""https://github.com/DonnyIRIS/PrintBill/releases/tag/v1.7.3""," &
+            """id"":1,""author"":{""login"":""github-actions[bot]"",""id"":41898282},""tag_name"":""v1.7.3"",""target_commitish"":""main"",""name"":""PrintBill v1.7.3""," &
+            """draft"":false,""immutable"":false,""prerelease"":false,""created_at"":""2026-12-08T03:00:00Z"",""published_at"":""2026-12-08T03:01:00Z""," &
+            """assets"":[" &
+            "{""url"":""https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/11"",""id"":11,""name"":""notes.txt"",""state"":""uploaded"",""size"":12,""digest"":null}," &
+            "{""url"":""https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12"",""id"":12,""name"":""PrintBill.exe"",""label"":"""",""content_type"":""application/x-msdownload""," &
+            """state"":""uploaded"",""size"":395264,""digest"":""sha256:" & hash & """,""download_count"":3,""browser_download_url"":""https://github.com/DonnyIRIS/PrintBill/releases/download/v1.7.3/PrintBill.exe""}]," &
+            """tarball_url"":""x"",""zipball_url"":""y"",""body"":""Notes with \""quotes\"" and a\nnew line""}"
+        Dim release As ReleaseInfo = UpdateCheck.ParseRelease(json)
+        CheckEq(release.TagName, "v1.7.3", "release: tag")
+        CheckEq(release.Title, "PrintBill v1.7.3", "release: title")
+        Check(Not release.Draft AndAlso Not release.Prerelease, "release: published")
+        CheckEq(release.Assets.Count, 2, "release: two files")
+        Dim asset As ReleaseAsset = UpdateCheck.FindAsset(release)
+        Check(asset IsNot Nothing, "release: PrintBill.exe found among the files")
+        CheckEq(asset.ApiUrl, "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12", "asset: download address")
+        CheckEq(asset.Size, 395264L, "asset: size")
+        CheckEq(UpdateCheck.DigestHex(asset.Digest), hash, "asset: checksum")
+        Check(release.Assets(0).Digest Is Nothing, "asset: a missing checksum reads as Nothing")
+
+        Dim noAssets As ReleaseInfo = UpdateCheck.ParseRelease("{""tag_name"":""v2.0.0""}")
+        CheckEq(noAssets.Assets.Count, 0, "release without files: empty list, not Nothing")
+        Check(UpdateCheck.FindAsset(noAssets) Is Nothing, "release without files: nothing to download")
+        Dim uploading As ReleaseInfo = UpdateCheck.ParseRelease("{""tag_name"":""v2.0.0"",""assets"":[{""name"":""PrintBill.exe"",""state"":""starter"",""size"":0}]}")
+        Check(UpdateCheck.FindAsset(uploading) Is Nothing, "a file still uploading is not taken")
+        Dim otherCase As ReleaseInfo = UpdateCheck.ParseRelease("{""tag_name"":""v2.0.0"",""assets"":[{""name"":""printbill.EXE"",""state"":""uploaded"",""size"":5}]}")
+        Check(UpdateCheck.FindAsset(otherCase) IsNot Nothing, "the file name is matched whatever its capitals")
+        For Each bad In {"", "   ", "not json", "[]", "{}", "{""message"":""Not Found"",""status"":""404""}", "{""tag_name"":""""}", "<html>blocked</html>", "{""tag_name"":"}
+            Dim failed As Boolean = False
+            Try
+                UpdateCheck.ParseRelease(bad)
+            Catch ex As FormatException
+                failed = True
+            End Try
+            Check(failed, "not a release, refused with a plain error: [" & bad & "]")
+        Next
+
+        ' ---- only this repository's release files, on this server, are downloaded
+        Const Api As String = "https://api.github.com"
+        Check(UpdateCheck.IsTrustedAssetUrl("https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12", Api, "DonnyIRIS/PrintBill"), "download address of this repository accepted")
+        Check(UpdateCheck.IsTrustedAssetUrl("https://API.github.com/repos/donnyiris/printbill/releases/assets/12", Api, "DonnyIRIS/PrintBill"), "capitals in the address do not matter")
+        For Each bad In {"", "https://evil.example/repos/DonnyIRIS/PrintBill/releases/assets/12",
+                         "http://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12",
+                         "https://api.github.com.evil.example/repos/DonnyIRIS/PrintBill/releases/assets/12",
+                         "https://api.github.com/repos/Someone/Else/releases/assets/12",
+                         "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12/../../../x",
+                         "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/12?x=https://evil",
+                         "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/",
+                         "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/assets/abc",
+                         "https://api.github.com@evil.example/repos/DonnyIRIS/PrintBill/releases/assets/12"}
+            Check(Not UpdateCheck.IsTrustedAssetUrl(bad, Api, "DonnyIRIS/PrintBill"), "download address refused: " & bad)
+        Next
+        Check(Not UpdateCheck.IsTrustedAssetUrl(Nothing, Api, "DonnyIRIS/PrintBill"), "download address refused: Nothing")
+
+        ' ---- checksums
+        CheckEq(UpdateCheck.DigestHex("sha256:" & New String("A"c, 64)), hash, "checksum read in lower case")
+        For Each bad In {"", "sha256:", "sha256:" & New String("a"c, 63), "sha256:" & New String("g"c, 64), "md5:" & New String("a"c, 64), New String("a"c, 64), "sha512:" & New String("a"c, 128)}
+            Check(UpdateCheck.DigestHex(bad) Is Nothing, "not a sha256 checksum: [" & bad & "]")
+        Next
+        Check(UpdateCheck.DigestHex(Nothing) Is Nothing, "not a sha256 checksum: Nothing")
+        Dim sample As String = WriteTemp("digest.bin", Ascii("abc"))
+        Const AbcSha As String = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        CheckEq(UpdateCheck.Sha256Hex(sample), AbcSha, "SHA-256 of a known file")
+        Check(UpdateCheck.DigestMatches("sha256:" & AbcSha, sample), "matching checksum accepted")
+        Check(UpdateCheck.DigestMatches("sha256:" & AbcSha.ToUpperInvariant(), sample), "matching checksum accepted in capitals")
+        Check(Not UpdateCheck.DigestMatches("sha256:" & hash, sample), "a different checksum is refused")
+        Check(Not UpdateCheck.DigestMatches(Nothing, sample), "no checksum is refused")
+        Check(Not UpdateCheck.DigestMatches("", sample), "an empty checksum is refused")
+
+        ' ---- the update settings are remembered
+        Dim dbPath As String = Path.Combine(_tmp, "update-settings.db")
+        Using s As New Store(dbPath)
+            Dim d As AppSettings = s.LoadSettings()
+            Check(d.UpdateAuto, "updates are on by default")
+            CheckEq(d.UpdateRepo, "DonnyIRIS/PrintBill", "default repository")
+            CheckEq(d.UpdateToken, "", "no token by default")
+            d.UpdateAuto = False
+            d.UpdateRepo = "someone/fork"
+            d.UpdateToken = "ZW5jcnlwdGVk"
+            s.SaveSettings(d)
+        End Using
+        Using s As New Store(dbPath)
+            Dim d As AppSettings = s.LoadSettings()
+            Check(Not d.UpdateAuto, "updates switched off is remembered")
+            CheckEq(d.UpdateRepo, "someone/fork", "repository remembered")
+            CheckEq(d.UpdateToken, "ZW5jcnlwdGVk", "stored token remembered as given")
+            d.UpdateRepo = "not a repo"
+            s.SaveSettings(d)
+            CheckEq(s.LoadSettings().UpdateRepo, "DonnyIRIS/PrintBill", "a bad repository name falls back to the default")
+        End Using
+    End Sub
 End Module

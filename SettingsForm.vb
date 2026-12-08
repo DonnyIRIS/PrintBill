@@ -38,6 +38,13 @@ Public Class SettingsForm
     Private ReadOnly _btnDesktopIcon As Button = Ui.MakeButton("Add desktop icon")
     Private ReadOnly _btnOpenFolder As Button = Ui.MakeButton("Open data folder")
 
+    Private ReadOnly _chkUpdateAuto As New CheckBox()
+    Private ReadOnly _txtUpdateRepo As New TextBox()
+    Private ReadOnly _txtUpdateToken As New TextBox()
+    Private ReadOnly _btnCheckUpdate As Button = Ui.MakeButton("Check for updates now")
+    Private ReadOnly _lblUpdateStatus As New Label()
+    Private _checkingUpdate As Boolean
+
     Private ReadOnly _btnSave As Button = Ui.MakeButton("Save")
     Private ReadOnly _btnCancel As Button = Ui.MakeButton("Cancel")
 
@@ -47,7 +54,8 @@ Public Class SettingsForm
     ''' <summary>True when the user chose Uninstall; the caller removes PrintBill and exits.</summary>
     Public Property UninstallRequested As Boolean
 
-    Public Sub New(settings As AppSettings, listenerStatus As String)
+    ''' <param name="updateStatus">What the last automatic check for updates found ("" when none has run yet).</param>
+    Public Sub New(settings As AppSettings, listenerStatus As String, Optional updateStatus As String = "")
         _original = settings
 
         SuspendLayout()
@@ -183,6 +191,43 @@ Public Class SettingsForm
         dbHint.UseMnemonic = False
         root.Controls.Add(dbHint)
 
+        ' ----------------------------------------------------- 5. updates
+        root.Controls.Add(Ui.MakeLabel("5.  Updates", True))
+        _chkUpdateAuto.Text = "Install new &versions automatically (looks a minute after starting, then every 6 hours)"
+        _chkUpdateAuto.AutoSize = True
+        _chkUpdateAuto.Margin = New Padding(17, 3, 3, 3)
+        _chkUpdateAuto.Checked = settings.UpdateAuto
+        root.Controls.Add(_chkUpdateAuto)
+        _txtUpdateRepo.Width = 200
+        _txtUpdateRepo.MaxLength = 140
+        _txtUpdateRepo.Text = settings.UpdateRepo
+        _txtUpdateToken.Width = 200
+        _txtUpdateToken.MaxLength = 300
+        _txtUpdateToken.UseSystemPasswordChar = True
+        Try
+            _txtUpdateToken.Text = Updater.Unprotect(settings.UpdateToken)
+        Catch
+        End Try
+        Dim tokenLabel As Label = Ui.MakeLabel("Access token:")
+        tokenLabel.Margin = New Padding(14, 6, 8, 6)
+        Dim updateRow As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("GitHub repository:"), _txtUpdateRepo, tokenLabel, _txtUpdateToken)
+        updateRow.Margin = New Padding(14, 0, 0, 0)
+        root.Controls.Add(updateRow)
+        Dim tokenHint As Label = Ui.MakeHint(
+            "New versions come from the Releases of this repository. The token is needed only while the repository is private: " &
+            "a fine-grained token with read-only Contents access to that one repository. It is stored encrypted for this Windows user.", WrapWidth)
+        tokenHint.Margin = New Padding(17, 2, 3, 4)
+        root.Controls.Add(tokenHint)
+        _lblUpdateStatus.AutoSize = True
+        _lblUpdateStatus.UseMnemonic = False
+        _lblUpdateStatus.MaximumSize = New Size(WrapWidth - 190, 0)
+        _lblUpdateStatus.Anchor = AnchorStyles.Left
+        _lblUpdateStatus.Margin = New Padding(8, 6, 3, 6)
+        _lblUpdateStatus.Text = "This is version " & Updater.CurrentVersion.ToString(3) & "." & If(String.IsNullOrEmpty(updateStatus), "", "  " & updateStatus)
+        Dim checkRow As FlowLayoutPanel = Ui.MakeFlow(_btnCheckUpdate, _lblUpdateStatus)
+        checkRow.Margin = New Padding(14, 0, 0, 8)
+        root.Controls.Add(checkRow)
+
         ' -------------------------------------------------------- buttons
         Dim bottom As FlowLayoutPanel = Ui.MakeFlow(_btnSave, _btnCancel)
         bottom.Anchor = AnchorStyles.Right
@@ -203,6 +248,7 @@ Public Class SettingsForm
         AddHandler _btnUninstall.Click, AddressOf OnUninstallClick
         AddHandler _btnDesktopIcon.Click, AddressOf OnDesktopIconClick
         AddHandler _btnOpenFolder.Click, AddressOf OnOpenFolderClick
+        AddHandler _btnCheckUpdate.Click, AddressOf OnCheckUpdateClick
         AddHandler _btnSave.Click, AddressOf OnSaveClick
         UpdateEnabled()
 
@@ -376,6 +422,45 @@ Public Class SettingsForm
         Close()
     End Sub
 
+    ''' <summary>Asks GitHub now, with what is typed in the boxes, and says what it found. Nothing is installed from here.</summary>
+    Private Sub OnCheckUpdateClick(sender As Object, e As EventArgs)
+        If _checkingUpdate Then Return
+        Dim repo As String = _txtUpdateRepo.Text.Trim()
+        Dim token As String = _txtUpdateToken.Text.Trim()
+        Dim auto As Boolean = _chkUpdateAuto.Checked
+        _checkingUpdate = True
+        _btnCheckUpdate.Enabled = False
+        _lblUpdateStatus.ForeColor = SystemColors.ControlText
+        _lblUpdateStatus.Text = "Checking…"
+        Dim worker As New Threading.Thread(
+            Sub()
+                Dim found As UpdateCheckResult = Updater.Check(repo, token)
+                Dim text As String = found.Message
+                If found.State = UpdateState.Available Then
+                    If Not Installer.IsRunningInstalledCopy Then
+                        text &= " Updates are installed only into the installed copy: press Install for this user, then start PrintBill from its icon."
+                    ElseIf auto Then
+                        text &= " It installs by itself shortly after you press Save, once no PrintBill window is open."
+                    Else
+                        text &= " Tick the box above and press Save to have it installed."
+                    End If
+                End If
+                Try
+                    BeginInvoke(New Action(
+                        Sub()
+                            _checkingUpdate = False
+                            _btnCheckUpdate.Enabled = True
+                            _lblUpdateStatus.ForeColor = If(found.State = UpdateState.Failed, Color.Firebrick, SystemColors.ControlText)
+                            _lblUpdateStatus.Text = text
+                        End Sub))
+                Catch
+                    ' The window was closed while GitHub was being asked.
+                End Try
+            End Sub)
+        worker.IsBackground = True
+        worker.Start()
+    End Sub
+
     Private Sub OnOpenFolderClick(sender As Object, e As EventArgs)
         Try
             Process.Start(AppPaths.DataDir)
@@ -394,7 +479,24 @@ Public Class SettingsForm
             .TargetPrinter = If(_cboTargetPrinter.SelectedItem Is Nothing, "", CStr(_cboTargetPrinter.SelectedItem)),
             .PriceBw = Pricing.ClampPrice(_numBw.Value),
             .PriceColor = Pricing.ClampPrice(_numColor.Value),
-            .KeepSample = _chkSample.Checked}
+            .KeepSample = _chkSample.Checked,
+            .UpdateAuto = _chkUpdateAuto.Checked,
+            .UpdateRepo = _txtUpdateRepo.Text.Trim(),
+            .UpdateToken = _original.UpdateToken}
+
+        If s.UpdateRepo.Length = 0 Then s.UpdateRepo = UpdateCheck.DefaultRepo
+        If Not UpdateCheck.IsValidRepo(s.UpdateRepo) Then
+            Ui.Warn(Me, "Write the GitHub repository as owner/name, for example " & UpdateCheck.DefaultRepo & ".")
+            _txtUpdateRepo.Focus()
+            Return
+        End If
+        Try
+            ' Only re-encrypt when the token was changed, so an unreadable saved one is not wiped by accident.
+            If _txtUpdateToken.Text.Trim() <> Updater.Unprotect(_original.UpdateToken) Then s.UpdateToken = Updater.Protect(_txtUpdateToken.Text)
+        Catch ex As Exception
+            Ui.Warn(Me, "The access token could not be stored: " & ex.Message)
+            Return
+        End Try
 
         If s.BillingQueueName.Length = 0 Then
             Ui.Warn(Me, "Enter a name for the Billing Printer.")

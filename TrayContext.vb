@@ -32,8 +32,21 @@ Public Class TrayContext
     Private _currentPrompt As PromptForm
     Private _currentSettings As SettingsForm
 
+    ' Self-update
+    Private ReadOnly _updateTimer As New Timer()
+    ''' <summary>True while a check or download is running on a background thread.</summary>
+    Private _updateBusy As Boolean
+    ''' <summary>A downloaded, verified new version waiting for a quiet moment; Nothing when there is none.</summary>
+    Private _stagedVersion As Version
+    ''' <summary>What the last check found, for the Settings window.</summary>
+    Private _updateStatus As String = ""
+    Private Const FirstUpdateCheckMs As Integer = 45 * 1000
+    Private Const UpdateCheckEveryMs As Integer = 6 * 60 * 60 * 1000
+    Private Const UpdateRetryIdleMs As Integer = 60 * 1000
+
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
-    Public Sub New(openLog As Boolean)
+    ''' <param name="justUpdated">True when this copy was started by the self-update, in place of the previous version.</param>
+    Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False)
         Directory.CreateDirectory(AppPaths.DataDir)
         _store = New Store(AppPaths.DatabasePath)
         _settings = _store.LoadSettings()
@@ -82,6 +95,13 @@ Public Class TrayContext
         _retryTimer.Interval = 10000
         AddHandler _retryTimer.Tick, Sub() RetryListener()
         _retryTimer.Start()
+
+        ' Self-update: tidy up after the last one, then look for a new version shortly after starting.
+        If Installer.IsRunningInstalledCopy Then Updater.CleanUp()
+        If justUpdated Then Balloon("PrintBill was updated to version " & Updater.CurrentVersion.ToString(3) & ".", ToolTipIcon.Info)
+        _updateTimer.Interval = FirstUpdateCheckMs
+        AddHandler _updateTimer.Tick, Sub() OnUpdateTimer()
+        _updateTimer.Start()
 
         If Not _settings.IsConfigured Then
             Post(Sub() ShowSettings())
@@ -297,7 +317,7 @@ Public Class TrayContext
         If _settingsOpen Then Return
         _settingsOpen = True
         Try
-            Using f As New SettingsForm(_settings, ListenerStatus())
+            Using f As New SettingsForm(_settings, ListenerStatus(), _updateStatus)
                 _currentSettings = f
                 Dim result As DialogResult = f.ShowDialog()
                 _currentSettings = Nothing
@@ -322,6 +342,12 @@ Public Class TrayContext
                 End Try
                 If restart Then StartListener(False)
                 UpdateTray()
+                ' Look for a new version soon, with whatever was just entered.
+                If _settings.UpdateAuto AndAlso _stagedVersion Is Nothing Then
+                    _updateTimer.Stop()
+                    _updateTimer.Interval = 3000
+                    _updateTimer.Start()
+                End If
             End Using
         Finally
             _settingsOpen = False
@@ -353,6 +379,95 @@ Public Class TrayContext
         End Try
     End Sub
 
+    ' ----------------------------------------------------------- self-update
+
+    ''' <summary>
+    ''' Looks for a new version (first shortly after starting, then every few hours). A new version is
+    ''' downloaded and checked in the background, then swapped in at the first quiet moment.
+    ''' </summary>
+    Private Sub OnUpdateTimer()
+        If _exiting Then Return
+        If _stagedVersion IsNot Nothing Then
+            ' Already downloaded: just waiting for nobody to be in the middle of something.
+            _updateTimer.Interval = UpdateRetryIdleMs
+            TryApplyUpdate()
+            Return
+        End If
+        _updateTimer.Interval = UpdateCheckEveryMs
+        If _updateBusy OrElse Not _settings.UpdateAuto Then Return
+        If Not Installer.IsRunningInstalledCopy Then
+            _updateStatus = "Updates are installed only into the installed copy (use Install for this user)."
+            Return
+        End If
+
+        _updateBusy = True
+        Dim repo As String = _settings.UpdateRepo
+        Dim storedToken As String = _settings.UpdateToken
+        Dim worker As New Threading.Thread(
+            Sub()
+                Dim status As String
+                Dim staged As Version = Nothing
+                Try
+                    Dim token As String = Updater.Unprotect(storedToken)
+                    Dim found As UpdateCheckResult = Updater.Check(repo, token)
+                    status = found.Message
+                    If found.State = UpdateState.Available Then
+                        Updater.Download(found, repo, token, Updater.StagedPath)
+                        Dim problem As String = Updater.SelfTest(Updater.StagedPath)
+                        If problem.Length > 0 Then
+                            Updater.CleanUp()
+                            status = "Version " & found.NewVersion.ToString(3) & " was downloaded but not installed: " & problem & "."
+                        Else
+                            staged = found.NewVersion
+                            status = "Version " & found.NewVersion.ToString(3) & " is downloaded and will be installed as soon as nothing is open."
+                        End If
+                    End If
+                Catch ex As Exception
+                    status = "The update could not be downloaded: " & ex.Message
+                End Try
+                Dim finalStatus As String = status & "  (checked " & DateTime.Now.ToString("g") & ")"
+                Post(Sub()
+                         _updateBusy = False
+                         _updateStatus = finalStatus
+                         If staged IsNot Nothing AndAlso Not _exiting Then
+                             _stagedVersion = staged
+                             _updateTimer.Stop()
+                             _updateTimer.Interval = UpdateRetryIdleMs
+                             _updateTimer.Start()
+                             TryApplyUpdate()
+                         End If
+                     End Sub)
+            End Sub)
+        worker.IsBackground = True
+        worker.Name = "PrintBill update check"
+        worker.Start()
+    End Sub
+
+    ''' <summary>True when swapping versions would not interrupt anybody.</summary>
+    Private Function IsIdleForUpdate() As Boolean
+        If _prompting OrElse _settingsOpen OrElse _waiting.Count > 0 Then Return False
+        If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then Return False
+        If _listener IsNot Nothing AndAlso _listener.IsReceiving Then Return False
+        Return True
+    End Function
+
+    ''' <summary>Swaps in the downloaded version and closes this one, if this is a quiet moment.</summary>
+    Private Sub TryApplyUpdate()
+        If _exiting OrElse _stagedVersion Is Nothing OrElse Not IsIdleForUpdate() Then Return
+        Try
+            Updater.Apply(Updater.StagedPath)
+        Catch ex As Exception
+            _updateStatus = "Version " & _stagedVersion.ToString(3) & " could not be installed: " & ex.Message
+            _stagedVersion = Nothing
+            _updateTimer.Interval = UpdateCheckEveryMs
+            Updater.CleanUp()
+            Return
+        End Try
+        ' The new version is starting and waits for this one to close. Jobs sent in the next few
+        ' seconds wait in the Windows print queue, exactly as when PrintBill is stopped.
+        ExitNow()
+    End Sub
+
     ' ------------------------------------------------------------------ exit
 
     Private Sub ExitRequested()
@@ -379,6 +494,7 @@ Public Class TrayContext
     Private Sub ExitNow()
         _exiting = True
         _retryTimer.Stop()
+        _updateTimer.Stop()
         StopListener()
         If _signal IsNot Nothing Then
             ' Stop answering later launches, so a restart does not talk to this closing copy.
@@ -408,6 +524,7 @@ Public Class TrayContext
         If disposing Then
             StopListener()
             _retryTimer.Dispose()
+            _updateTimer.Dispose()
             If _signal IsNot Nothing Then _signal.Dispose()
             _tray.Dispose()
             _uiThread.Dispose()

@@ -2,6 +2,7 @@ Option Strict On
 Option Explicit On
 
 Imports System
+Imports System.Diagnostics
 Imports System.Linq
 Imports System.Runtime.InteropServices
 Imports System.Threading
@@ -12,6 +13,8 @@ Imports System.Windows.Forms
 '''   PrintBill.exe            starts PrintBill (if needed) and opens the Print Log
 '''   PrintBill.exe /startup   starts quietly at sign-in, tray icon only
 '''   PrintBill.exe /stop      stops the copy that is running (for scripts and administrators)
+'''   PrintBill.exe /updated   used by the self-update: starts quietly once the previous version has closed
+'''   PrintBill.exe /selftest  used by the self-update: checks this copy can start and open the database, then exits
 ''' </summary>
 Public Module Program
 
@@ -29,7 +32,22 @@ Public Module Program
         Application.EnableVisualStyles()
         Application.SetCompatibleTextRenderingDefault(False)
 
-        Dim quietStart As Boolean = args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
+        ' /selftest: a freshly downloaded version proves it can run here before it replaces the installed one.
+        ' Exit code 0 = fine. Nothing is shown and nothing is changed.
+        If args.Any(Function(a) String.Equals(a, "/selftest", StringComparison.OrdinalIgnoreCase)) Then
+            Try
+                Using probe As New Store(AppPaths.DatabasePath)
+                    probe.LoadSettings()
+                End Using
+                Environment.ExitCode = 0
+            Catch
+                Environment.ExitCode = 3
+            End Try
+            Return
+        End If
+
+        Dim afterUpdate As Boolean = args.Any(Function(a) String.Equals(a, "/updated", StringComparison.OrdinalIgnoreCase))
+        Dim quietStart As Boolean = afterUpdate OrElse args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
 
         ' /stop: tell the running copy to shut down, and never start a new one.
         If args.Any(Function(a) String.Equals(a, "/stop", StringComparison.OrdinalIgnoreCase)) Then
@@ -38,10 +56,21 @@ Public Module Program
         End If
 
         ' Already running? Hand over to that copy: it opens the Print Log.
-        If InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return
+        ' (After an update the previous version is still closing; that is waited for below instead.)
+        If Not afterUpdate AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return
 
         Dim createdNew As Boolean
-        Using instanceLock As New Mutex(True, "PrintBill.SingleInstance", createdNew)
+        Dim instanceLock As New Mutex(True, "PrintBill.SingleInstance", createdNew)
+        If afterUpdate Then
+            ' Give the previous version up to half a minute to finish closing.
+            Dim waited As Stopwatch = Stopwatch.StartNew()
+            Do While Not createdNew AndAlso waited.ElapsedMilliseconds < 30000
+                instanceLock.Dispose()
+                Thread.Sleep(300)
+                instanceLock = New Mutex(True, "PrintBill.SingleInstance", createdNew)
+            Loop
+        End If
+        Using instanceLock
             If Not createdNew Then
                 ' Another copy holds the lock but did not answer (it is probably still starting up).
                 MessageBox.Show("PrintBill is already running. Look for its icon near the clock (it may be under the ^ arrow).",
@@ -58,7 +87,7 @@ Public Module Program
 
             Dim context As TrayContext
             Try
-                context = New TrayContext(Not quietStart)
+                context = New TrayContext(Not quietStart, afterUpdate)
             Catch ex As Exception
                 MessageBox.Show("PrintBill could not start: " & ex.Message, "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Error)
                 Return

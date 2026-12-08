@@ -1,0 +1,76 @@
+# Every push to main is tested, built on Windows and published as a release.
+# Installed copies of PrintBill look at the newest release and update themselves.
+#
+# The version of a release is <major>.<minor> from PrintBill.vbproj plus the number of this run,
+# so each push gets a higher version without anyone editing a number.
+# To start a new series (for example 1.8), change <Version> in PrintBill.vbproj to 1.8.0.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: SQLite library for the tests
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Run the tests
+        run: dotnet run --project tests/PrintBill.Tests -c Release -- tests/samples
+
+  release:
+    name: Build and publish
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content PrintBill.vbproj
+          $base = @($project.Project.PropertyGroup.Version | Where-Object { $_ })[0]
+          if ($base -notmatch '^(\d+)\.(\d+)') { throw "No usable <Version> in PrintBill.vbproj: '$base'" }
+          $version = "$($Matches[1]).$($Matches[2]).$env:GITHUB_RUN_NUMBER"
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Building PrintBill $version"
+
+      - name: Build
+        shell: pwsh
+        run: dotnet build PrintBill.sln -c Release "-p:Version=$env:VERSION"
+
+      - name: Check the program carries the version
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path bin/Release/net48/PrintBill.exe
+          $built = [System.Reflection.AssemblyName]::GetAssemblyName($exe).Version.ToString(3)
+          if ($built -ne $env:VERSION) { throw "Built version $built, expected $env:VERSION" }
+          Write-Host "PrintBill.exe is version $built, $((Get-Item $exe).Length) bytes"
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = (git log -1 --pretty=%B | Out-String).Trim()
+          if (-not $notes) { $notes = "PrintBill $env:VERSION" }
+          Set-Content -Path release-notes.txt -Value $notes -Encoding utf8
+          gh release create "v$env:VERSION" "bin/Release/net48/PrintBill.exe" --title "PrintBill v$env:VERSION" --notes-file release-notes.txt --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "The release could not be published" }

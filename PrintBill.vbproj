@@ -13,7 +13,7 @@
     <OptionCompare>Binary</OptionCompare>
     <Prefer32Bit>false</Prefer32Bit>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <Company>Don Coulson</Company>
     <Product>PrintBill</Product>
     <Description>Holds print jobs for a billing number and logs pages for client billing</Description>
@@ -33,6 +33,8 @@
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Security" />
   </ItemGroup>
 
 </Project>

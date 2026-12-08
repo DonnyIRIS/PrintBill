@@ -90,6 +90,10 @@ Public NotInheritable Class Store
         s.PriceBw = Pricing.ClampPrice(GetDec(map, "price_bw", s.PriceBw))
         s.PriceColor = Pricing.ClampPrice(GetDec(map, "price_color", s.PriceColor))
         s.KeepSample = GetText(map, "keep_sample", "0") = "1"
+        s.UpdateAuto = GetText(map, "update_auto", "1") = "1"
+        s.UpdateRepo = GetText(map, "update_repo", s.UpdateRepo).Trim()
+        If Not UpdateCheck.IsValidRepo(s.UpdateRepo) Then s.UpdateRepo = UpdateCheck.DefaultRepo
+        s.UpdateToken = GetText(map, "update_token", "")
         Return s
     End Function
 
@@ -103,6 +107,9 @@ Public NotInheritable Class Store
         Put("price_bw", Pricing.ClampPrice(s.PriceBw).ToString(CultureInfo.InvariantCulture))
         Put("price_color", Pricing.ClampPrice(s.PriceColor).ToString(CultureInfo.InvariantCulture))
         Put("keep_sample", If(s.KeepSample, "1", "0"))
+        Put("update_auto", If(s.UpdateAuto, "1", "0"))
+        Put("update_repo", If(UpdateCheck.IsValidRepo(s.UpdateRepo), s.UpdateRepo, UpdateCheck.DefaultRepo))
+        Put("update_token", If(s.UpdateToken, ""))
     End Sub
 
     Private Sub Put(key As String, value As String)

@@ -43,6 +43,12 @@ Public Class AppSettings
     Public Property PriceColor As Decimal = 0.5D
     ''' <summary>Keep a copy of the most recent job's data for diagnostics.</summary>
     Public Property KeepSample As Boolean = False
+    ''' <summary>Install new versions from the GitHub repository by itself.</summary>
+    Public Property UpdateAuto As Boolean = True
+    ''' <summary>The GitHub repository (owner/name) whose releases are the new versions.</summary>
+    Public Property UpdateRepo As String = UpdateCheck.DefaultRepo
+    ''' <summary>Access token for a private repository, encrypted for this Windows user. "" = none.</summary>
+    Public Property UpdateToken As String = ""
 
     ''' <summary>True once a release target has been chosen.</summary>
     Public ReadOnly Property IsConfigured As Boolean
