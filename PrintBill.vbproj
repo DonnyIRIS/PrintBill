@@ -13,7 +13,7 @@
     <OptionCompare>Binary</OptionCompare>
     <Prefer32Bit>false</Prefer32Bit>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.3.1</Version>
+    <Version>1.3.2</Version>
     <Company>Don Coulson</Company>
     <Product>PrintBill</Product>
     <Description>Holds print jobs for a billing number and logs pages for client billing</Description>

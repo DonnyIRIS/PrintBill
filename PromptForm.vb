@@ -29,6 +29,9 @@ Public Class PromptForm
     Private ReadOnly _btnPrint As Button = Ui.MakeButton("Print")
     Private ReadOnly _btnCancel As Button = Ui.MakeButton("Cancel print")
 
+    ''' <summary>Jobs this long are confirmed before printing, in case the count is wrong.</summary>
+    Private Const LargeJobPages As Integer = 250
+
     Private _busy As Boolean
     Private _printed As Boolean
     Private _discarded As Boolean
@@ -237,6 +240,16 @@ Public Class PromptForm
             ' and this choice has to be the user's own.
             ShowProblem("Choose Black & White or Color.")
             Return
+        End If
+        ' An unusually large job gets one extra look before it is printed and billed.
+        If Pages >= LargeJobPages Then
+            Dim cost As Decimal = Pricing.Total(Pages, _settings.PriceFor(IsColor))
+            If Not Ui.Confirm(Me, "This job is " & Pages.ToString("N0") & " pages, which comes to " & Ui.Money(cost) & "." &
+                              Environment.NewLine & Environment.NewLine & "Is that page count right?") Then
+                ShowProblem("Correct the number of pages, then press Print.")
+                _numPages.Focus()
+                Return
+            End If
         End If
         StartRelease()
     End Sub

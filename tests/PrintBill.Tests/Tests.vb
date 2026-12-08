@@ -30,6 +30,7 @@ Public Module Tests
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
         Run("analyzer bad input", AddressOf TestAnalyzerBadInput)
+        Run("analyzer epson", AddressOf TestAnalyzerEpson)
         If samples.Length > 0 Then
             Run("analyzer real samples", Sub() TestAnalyzerSamples(samples))
         Else
@@ -804,5 +805,109 @@ Public Module Tests
         XlsxWriter.Write(Path.Combine(_tmp, "export-options.xlsx"), JobExport.BuildSheets(JobExport.Apply(rows, New ExportOptions()), New ExportOptions(), New DateTime(2026, 12, 7, 20, 0, 0)))
         XlsxWriter.Write(Path.Combine(_tmp, "export-empty.xlsx"), JobExport.BuildSheets(New List(Of JobRecord)(), New ExportOptions(), DateTime.Now))
         Check(File.Exists(Path.Combine(_tmp, "export-empty.xlsx")), "an export with no jobs still writes a file")
+    End Sub
+    ' ------------------------------------------------------- Epson ESC/P-R
+
+    Private Function Le32(n As Integer) As Byte()
+        Return New Byte() {CByte(n And &HFF), CByte((n >> 8) And &HFF), CByte((n >> 16) And &HFF), CByte((n >> 24) And &HFF)}
+    End Function
+
+    ''' <summary>One ESC/P-R command: ESC, class letter, 4-byte length, 4-letter name, parameters.</summary>
+    Private Function EpsonCmd(cls As Char, name As String, ParamArray params() As Byte) As Byte()
+        Return Concat(New Byte() {27, CByte(AscW(cls))}, Le32(params.Length), Ascii(name), params)
+    End Function
+
+    ''' <summary>
+    ''' A print job laid out like the one captured from a real Epson driver: EJL and REMOTE1 header,
+    ''' a long run of filler, the ESCPR marker, job settings, pages of raster data, and a REMOTE1 trailer.
+    ''' The raster data is deliberately full of form feeds, escapes and the text "endp".
+    ''' </summary>
+    Private Function EpsonJob(pages As Integer, mono As Boolean, Optional sessions As Integer = 1) As Byte()
+        Dim ms As New MemoryStream()
+        Dim add = Sub(b As Byte()) ms.Write(b, 0, b.Length)
+        add(New Byte() {0, 0, 0, 27, 1})
+        add(Ascii("@EJL 1284.4" & vbLf & "@EJL     " & vbLf))
+        add(New Byte() {27, 64, 27, 64, 27, 40, 82, 8, 0, 0})
+        add(Ascii("REMOTE1"))
+        add(Concat(Ascii("TI"), New Byte() {8, 0, 0, 7, 234, 12, 7, 21, 13, 33}, Ascii("JS"), New Byte() {4, 0, 0, 0, 0, 0}, New Byte() {27, 0, 0, 0}))
+        For i As Integer = 1 To 3
+            add(New Byte() {27, 40, 100, 255, 127})
+            add(New Byte(32766) {})
+        Next
+        Dim rnd As New Random(99)
+        For s As Integer = 1 To sessions
+            add(New Byte() {27, 40, 82, 6, 0, 0})
+            add(Ascii("ESCPR"))
+            add(EpsonCmd("q"c, "setq", 0, 1, If(mono, CByte(1), CByte(0)), 0, 0, 0, 3, 0, 0))
+            add(EpsonCmd("q"c, "seti", 1, 0, 0, 0, 0, 0, 0, 0, 0, 2))
+            add(EpsonCmd("m"c, "setm", 1, 0, 0, 99, 0, 0, 0))
+            add(EpsonCmd("u"c, "chku", 1, 0))
+            add(EpsonCmd("j"c, "setj", New Byte(21) {}))
+            For p As Integer = 1 To pages
+                add(EpsonCmd("p"c, "sttp"))
+                add(EpsonCmd("p"c, "setq", New Byte(11) {}))
+                add(EpsonCmd("p"c, "setn", 0))
+                For band As Integer = 1 To 40
+                    Dim data(rnd.Next(60, 4000)) As Byte
+                    rnd.NextBytes(data)
+                    ' Bytes that would fool anything not following the lengths.
+                    For k As Integer = 0 To data.Length - 12 Step 97
+                        data(k) = 12
+                        data(k + 1) = 27
+                        data(k + 2) = CByte(AscW("p"c))
+                        Array.Copy(Ascii("endp"), 0, data, k + 7, 4)
+                    Next
+                    add(EpsonCmd("d"c, "bsnd", data))
+                Next
+                add(EpsonCmd("p"c, "endp", If(p < pages, CByte(1), CByte(0))))
+            Next
+            add(EpsonCmd("j"c, "endj"))
+            add(New Byte() {27, 64, 27, 40, 82, 8, 0, 0})
+            add(Ascii("REMOTE1LD"))
+            add(New Byte() {0, 0, 27, 0, 0, 0})
+        Next
+        Return ms.ToArray()
+    End Function
+
+    Private Sub TestAnalyzerEpson()
+        ' The case from the field: a 1-page job from an Epson driver was reported as 10,703 pages.
+        Dim a As JobAnalysis = JobAnalyzer.Analyze(WriteTemp("epson1.prn", EpsonJob(1, False)))
+        CheckEq(a.Language, "Epson ESC/P-R", "epson: language recognised")
+        CheckEq(a.Pages, 1, "epson: a 1-page job is 1 page, however many form-feed bytes the picture data holds")
+        CheckEq(a.BilledPages, 1, "epson: billed pages")
+        Check(a.ColorHint.HasValue AndAlso a.ColorHint.Value, "epson: sent in color mode")
+
+        a = JobAnalyzer.Analyze(WriteTemp("epson7.prn", EpsonJob(7, True)))
+        CheckEq(a.Pages, 7, "epson: 7 pages in one job")
+        Check(a.ColorHint.HasValue AndAlso Not a.ColorHint.Value, "epson: sent in black-and-white mode")
+
+        a = JobAnalyzer.Analyze(WriteTemp("epson2x3.prn", EpsonJob(3, False, 2)))
+        CheckEq(a.Pages, 6, "epson: pages add up across two sections of one job")
+
+        ' Cut off part-way through: no exception, and never more pages than were really there.
+        Dim whole() As Byte = EpsonJob(4, False)
+        a = JobAnalyzer.Analyze(WriteTemp("epson-cut.prn", whole.Take(whole.Length * 2 \ 3).ToArray()))
+        Check(a.Pages >= 0 AndAlso a.Pages <= 4, "epson: truncated job handled (" & a.Pages.ToString() & ")")
+
+        ' An Epson job in a format PrintBill cannot follow (no ESCPR section) is unknown, not guessed.
+        Dim noEscpr() As Byte = Concat(New Byte() {0, 0, 0, 27, 1}, Ascii("@EJL 1284.4" & vbLf & "@EJL     " & vbLf), New Byte() {27, 64}, Enumerable.Repeat(CByte(12), 5000).ToArray())
+        a = JobAnalyzer.Analyze(WriteTemp("epson-other.prn", noEscpr))
+        CheckEq(a.Pages, 0, "epson without an ESCPR section: page count unknown")
+
+        ' The underlying mistake: data that merely starts with an escape character is not PCL 5.
+        Dim rnd As New Random(5)
+        Dim junk(200000) As Byte
+        rnd.NextBytes(junk)
+        junk(0) = 27
+        junk(1) = 64
+        a = JobAnalyzer.Analyze(WriteTemp("esc-junk.prn", junk))
+        CheckEq(a.Pages, 0, "unrecognised data starting with an escape: page count unknown, not thousands")
+        CheckEq(a.Language, "Unknown", "unrecognised data starting with an escape: language unknown")
+
+        ' Real PCL 5 without a job header is still recognised.
+        Dim e As String = ChrW(27)
+        a = JobAnalyzer.Analyze(WriteTemp("pcl5-plain.prn", Ascii(e & "E" & e & "&l0O" & "one" & ChrW(12) & "two" & ChrW(12) & e & "E")))
+        CheckEq(a.Language, "PCL 5", "plain PCL 5 still recognised")
+        CheckEq(a.Pages, 2, "plain PCL 5 still counted")
     End Sub
 End Module

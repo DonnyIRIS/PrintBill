@@ -1,4 +1,4 @@
-# PrintBill v1.3.1
+# PrintBill v1.3.2
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -89,7 +89,7 @@ Each Windows user on each PC has their own database. Use **Export to Excel** to 
 
 ## Things to know
 
-- **Page counts** are read from the print data for PCL 6, PCL 5 and PostScript drivers. For other printer languages PrintBill uses the count Windows reports. Either way the number can be corrected in the prompt. Pages are printed sides.
+- **Page counts** are read from the print data for PCL 6, PCL 5, PostScript and Epson (ESC/P-R) drivers. For other printer languages PrintBill uses the count Windows reports. Either way the number can be corrected in the prompt. Pages are printed sides. A job of 250 pages or more asks "is that right?" before it prints.
 - **Color or Black & White** is chosen by the person printing. PrintBill pre-selects it when the job says how it was sent.
 - **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
 - **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.

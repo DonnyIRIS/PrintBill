@@ -11,7 +11,7 @@ Imports System.Text.RegularExpressions
 ''' <summary>
 ''' Reads a captured print job and works out what it can: printer language, printed sides,
 ''' copies, and whether the job was sent in color or black-and-white mode.
-''' Understands PJL job headers, PCL 6 (PCL XL), PCL 5 and PostScript.
+''' Understands PJL job headers, PCL 6 (PCL XL), PCL 5, PostScript and Epson ESC/P-R.
 ''' Never changes the data and never throws: anything it cannot read is reported as unknown.
 ''' </summary>
 Public NotInheritable Class JobAnalyzer
@@ -143,6 +143,8 @@ Public NotInheritable Class JobAnalyzer
         Private _xlSeen As Boolean
         Private _xlColor As Boolean
         Private _psGray As Boolean
+        Private _epsonSeen As Boolean
+        Private _epsonColor As Boolean
 
         Public Sub New(r As ByteReader, a As JobAnalysis)
             _r = r
@@ -165,7 +167,10 @@ Public NotInheritable Class JobAnalyzer
                     lang = ParsePjl()
                 Else
                     If lang.Length = 0 Then lang = Sniff()
-                    If lang.StartsWith("PCLXL", StringComparison.Ordinal) Then
+                    If lang = "EPSON" Then
+                        SetLanguage("Epson ESC/P-R")
+                        WalkEpson()
+                    ElseIf lang.StartsWith("PCLXL", StringComparison.Ordinal) Then
                         SetLanguage("PCL 6")
                         WalkPclXl()
                     ElseIf lang.StartsWith("PCL", StringComparison.Ordinal) Then
@@ -192,6 +197,8 @@ Public NotInheritable Class JobAnalyzer
                 _a.ColorHint = _pjlHint
             ElseIf _xlSeen Then
                 _a.ColorHint = _xlColor
+            ElseIf _epsonSeen Then
+                _a.ColorHint = _epsonColor
             ElseIf _psGray Then
                 _a.ColorHint = False
             End If
@@ -227,7 +234,13 @@ Public NotInheritable Class JobAnalyzer
             Dim trimmed As String = text.TrimStart(ChrW(4), " "c, ControlChars.Tab, ControlChars.Cr, ControlChars.Lf)
             If trimmed.StartsWith("%!", StringComparison.Ordinal) Then Return "POSTSCRIPT"
             If text.IndexOf(" HP-PCL XL", StringComparison.Ordinal) >= 0 AndAlso (text(0) = ")"c OrElse text(0) = "("c OrElse text(0) = "'"c) Then Return "PCLXL"
-            If ahead(0) = ESC Then Return "PCL"
+            ' Epson drivers put an EJL header and "remote mode" blocks ahead of the page data.
+            If text.IndexOf("@EJL", StringComparison.Ordinal) >= 0 OrElse text.IndexOf("REMOTE1", StringComparison.Ordinal) >= 0 OrElse
+               text.IndexOf("ESCPR", StringComparison.Ordinal) >= 0 Then Return "EPSON"
+            ' PCL 5 without a job header starts with a printer reset (ESC E). An escape character on
+            ' its own proves nothing - many printer languages start with one - so anything else is
+            ' reported as unknown instead of being counted as if it were PCL 5.
+            If ahead.Length >= 2 AndAlso ahead(0) = ESC AndAlso ahead(1) = AscW("E"c) Then Return "PCL"
             Return ""
         End Function
 
@@ -435,6 +448,77 @@ Malformed:
                 End If
             Next
             Return value
+        End Function
+
+        ' -------------------------------------------------- Epson ESC/P-R
+
+        ''' <summary>
+        ''' Epson inkjet drivers. After an EJL / remote-mode header comes a section that starts with
+        ''' the marker "ESCPR" and is made of commands, each one: ESC, a class letter, a 4-byte length,
+        ''' a 4-letter name, then that many bytes of parameters or picture data. Every page ends with
+        ''' the command "endp". Following the lengths keeps the picture data from being misread.
+        ''' </summary>
+        Private Sub WalkEpson()
+            Dim pages As Long = 0
+            Dim foundSection As Boolean = False
+
+            Do While SeekPast("ESCPR")
+                foundSection = True
+                Do
+                    Dim h() As Byte = _r.PeekBytes(10)
+                    If h.Length < 10 OrElse h(0) <> ESC Then Exit Do
+                    ' Anything other than ESC + lower-case letter (such as ESC @) ends the section.
+                    If Not IsLowerLetter(h(1)) Then Exit Do
+                    If Not (IsLowerLetter(h(6)) AndAlso IsLowerLetter(h(7)) AndAlso IsLowerLetter(h(8)) AndAlso IsLowerLetter(h(9))) Then
+                        ' Lost track of the command stream: do not trust a partial count.
+                        _unreliable = True
+                        Return
+                    End If
+                    Dim length As Long = CLng(h(2)) Or (CLng(h(3)) << 8) Or (CLng(h(4)) << 16) Or (CLng(h(5)) << 24)
+                    Dim name As String = Encoding.ASCII.GetString(h, 6, 4)
+                    _r.Skip(10)
+
+                    If name = "endp" Then
+                        pages += 1
+                    ElseIf name = "setq" AndAlso h(1) = AscW("q"c) AndAlso length >= 3 Then
+                        ' Print quality settings: the third value is 0 for color, 1 for monochrome.
+                        Dim q() As Byte = _r.PeekBytes(3)
+                        If q.Length = 3 AndAlso q(2) <= 1 Then
+                            _epsonSeen = True
+                            _epsonColor = q(2) = 0
+                        End If
+                    End If
+                    _r.Skip(length)
+                Loop
+            Loop
+
+            If Not foundSection Then
+                ' An Epson job in a form this program cannot follow.
+                _unreliable = True
+                Return
+            End If
+            _pages += pages
+        End Sub
+
+        Private Shared Function IsLowerLetter(b As Byte) As Boolean
+            Return b >= 97 AndAlso b <= 122
+        End Function
+
+        ''' <summary>Reads forward until just after the given ASCII marker. False if the data ends first.</summary>
+        Private Function SeekPast(marker As String) As Boolean
+            Dim matched As Integer = 0
+            Do
+                Dim b As Integer = _r.Read()
+                If b < 0 Then Return False
+                If b = AscW(marker(matched)) Then
+                    matched += 1
+                    If matched = marker.Length Then Return True
+                ElseIf b = AscW(marker(0)) Then
+                    matched = 1
+                Else
+                    matched = 0
+                End If
+            Loop
         End Function
 
         ' ----------------------------------------------------------- PCL 5
