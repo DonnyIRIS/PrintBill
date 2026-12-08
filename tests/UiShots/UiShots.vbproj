@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shows each PrintBill window on its own so it can be looked at off-Windows (Mono + Xvfb). Not part of PrintBill.sln. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <RootNamespace>UiShots</RootNamespace>
+    <StartupObject>UiShots.Shots</StartupObject>
+    <MyType>Empty</MyType>
+    <OptionStrict>On</OptionStrict>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="PrintBill">
+      <HintPath>..\..\bin\Release\net48\PrintBill.exe</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

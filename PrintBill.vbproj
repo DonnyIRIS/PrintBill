@@ -19,6 +19,7 @@
     <Description>Holds print jobs for a billing number and logs pages for client billing</Description>
     <Copyright>By Don Coulson</Copyright>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
   </PropertyGroup>
 
   <ItemGroup>

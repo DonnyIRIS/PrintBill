@@ -1,0 +1,294 @@
+Option Strict On
+Option Explicit On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.ComponentModel
+Imports System.IO
+Imports System.Runtime.InteropServices
+
+''' <summary>Talks to the Windows print spooler: job details, printer details, and raw pass-through printing.</summary>
+Public NotInheritable Class Spooler
+
+    Private Sub New()
+    End Sub
+
+    Private Const JOB_STATUS_PRINTING As Integer = &H10
+    Private Const DM_COPIES As Integer = &H100
+    Private Const DM_COLOR As Integer = &H800
+    Private Const DMCOLOR_COLOR As Short = 2
+    ' Offsets inside the Windows DEVMODE (Unicode) structure.
+    Private Const OffsetDmFields As Integer = 72
+    Private Const OffsetDmCopies As Integer = 86
+    Private Const OffsetDmColor As Integer = 92
+    Private Const DevModeMinSize As Integer = 94
+
+    <StructLayout(LayoutKind.Sequential)>
+    Private Structure SYSTEMTIME
+        Public wYear As Short
+        Public wMonth As Short
+        Public wDayOfWeek As Short
+        Public wDay As Short
+        Public wHour As Short
+        Public wMinute As Short
+        Public wSecond As Short
+        Public wMilliseconds As Short
+    End Structure
+
+    <StructLayout(LayoutKind.Sequential)>
+    Private Structure JOB_INFO_2
+        Public JobId As Integer
+        Public pPrinterName As IntPtr
+        Public pMachineName As IntPtr
+        Public pUserName As IntPtr
+        Public pDocument As IntPtr
+        Public pNotifyName As IntPtr
+        Public pDatatype As IntPtr
+        Public pPrintProcessor As IntPtr
+        Public pParameters As IntPtr
+        Public pDriverName As IntPtr
+        Public pDevMode As IntPtr
+        Public pStatus As IntPtr
+        Public pSecurityDescriptor As IntPtr
+        Public Status As Integer
+        Public Priority As Integer
+        Public Position As Integer
+        Public StartTime As Integer
+        Public UntilTime As Integer
+        Public TotalPages As Integer
+        Public Size As Integer
+        Public Submitted As SYSTEMTIME
+        Public Time As Integer
+        Public PagesPrinted As Integer
+    End Structure
+
+    <StructLayout(LayoutKind.Sequential)>
+    Private Structure PRINTER_INFO_2
+        Public pServerName As IntPtr
+        Public pPrinterName As IntPtr
+        Public pShareName As IntPtr
+        Public pPortName As IntPtr
+        Public pDriverName As IntPtr
+        Public pComment As IntPtr
+        Public pLocation As IntPtr
+        Public pDevMode As IntPtr
+        Public pSepFile As IntPtr
+        Public pPrintProcessor As IntPtr
+        Public pDatatype As IntPtr
+        Public pParameters As IntPtr
+        Public pSecurityDescriptor As IntPtr
+        Public Attributes As Integer
+        Public Priority As Integer
+        Public DefaultPriority As Integer
+        Public StartTime As Integer
+        Public UntilTime As Integer
+        Public Status As Integer
+        Public cJobs As Integer
+        Public AveragePPM As Integer
+    End Structure
+
+    <StructLayout(LayoutKind.Sequential, CharSet:=CharSet.Unicode)>
+    Private Structure DOC_INFO_1
+        <MarshalAs(UnmanagedType.LPWStr)> Public pDocName As String
+        <MarshalAs(UnmanagedType.LPWStr)> Public pOutputFile As String
+        <MarshalAs(UnmanagedType.LPWStr)> Public pDatatype As String
+    End Structure
+
+    <DllImport("winspool.drv", EntryPoint:="OpenPrinterW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function OpenPrinter(<MarshalAs(UnmanagedType.LPWStr)> pPrinterName As String, ByRef phPrinter As IntPtr, pDefault As IntPtr) As Boolean
+    End Function
+    <DllImport("winspool.drv", SetLastError:=True)>
+    Private Shared Function ClosePrinter(hPrinter As IntPtr) As Boolean
+    End Function
+    <DllImport("winspool.drv", EntryPoint:="EnumJobsW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function EnumJobs(hPrinter As IntPtr, firstJob As Integer, noJobs As Integer, level As Integer, pJob As IntPtr, cbBuf As Integer, ByRef pcbNeeded As Integer, ByRef pcReturned As Integer) As Boolean
+    End Function
+    <DllImport("winspool.drv", EntryPoint:="GetPrinterW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function GetPrinter(hPrinter As IntPtr, level As Integer, pPrinter As IntPtr, cbBuf As Integer, ByRef pcbNeeded As Integer) As Boolean
+    End Function
+    <DllImport("winspool.drv", EntryPoint:="StartDocPrinterW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function StartDocPrinter(hPrinter As IntPtr, level As Integer, ByRef docInfo As DOC_INFO_1) As Integer
+    End Function
+    <DllImport("winspool.drv", SetLastError:=True)>
+    Private Shared Function EndDocPrinter(hPrinter As IntPtr) As Boolean
+    End Function
+    <DllImport("winspool.drv", SetLastError:=True)>
+    Private Shared Function StartPagePrinter(hPrinter As IntPtr) As Boolean
+    End Function
+    <DllImport("winspool.drv", SetLastError:=True)>
+    Private Shared Function EndPagePrinter(hPrinter As IntPtr) As Boolean
+    End Function
+    <DllImport("winspool.drv", SetLastError:=True)>
+    Private Shared Function WritePrinter(hPrinter As IntPtr, pBytes As Byte(), dwCount As Integer, ByRef dwWritten As Integer) As Boolean
+    End Function
+
+    ''' <summary>Driver and port of an installed printer.</summary>
+    Public Class PrinterDetails
+        Public Property Name As String = ""
+        Public Property Driver As String = ""
+        Public Property Port As String = ""
+    End Class
+
+    ''' <summary>Names of the printers installed for this user. Empty if Windows cannot list them.</summary>
+    Public Shared Function InstalledPrinters() As List(Of String)
+        Dim result As New List(Of String)()
+        Try
+            For Each name As String In System.Drawing.Printing.PrinterSettings.InstalledPrinters
+                result.Add(name)
+            Next
+            result.Sort(StringComparer.CurrentCultureIgnoreCase)
+        Catch
+        End Try
+        Return result
+    End Function
+
+    ''' <summary>Looks up a printer's driver and port. Returns Nothing if the printer cannot be opened.</summary>
+    Public Shared Function GetDetails(printerName As String) As PrinterDetails
+        If String.IsNullOrWhiteSpace(printerName) Then Return Nothing
+        Dim h As IntPtr = IntPtr.Zero
+        Dim buffer As IntPtr = IntPtr.Zero
+        Try
+            If Not OpenPrinter(printerName, h, IntPtr.Zero) Then Return Nothing
+            Dim needed As Integer = 0
+            GetPrinter(h, 2, IntPtr.Zero, 0, needed)
+            If needed <= 0 Then Return Nothing
+            buffer = Marshal.AllocHGlobal(needed)
+            If Not GetPrinter(h, 2, buffer, needed, needed) Then Return Nothing
+            Dim info As PRINTER_INFO_2 = DirectCast(Marshal.PtrToStructure(buffer, GetType(PRINTER_INFO_2)), PRINTER_INFO_2)
+            Return New PrinterDetails() With {
+                .Name = printerName,
+                .Driver = PtrText(info.pDriverName),
+                .Port = PtrText(info.pPortName)}
+        Catch
+            Return Nothing
+        Finally
+            If buffer <> IntPtr.Zero Then Marshal.FreeHGlobal(buffer)
+            If h <> IntPtr.Zero Then ClosePrinter(h)
+        End Try
+    End Function
+
+    ''' <summary>
+    ''' Details of the job Windows is sending from the Billing Printer queue right now
+    ''' (the one marked "printing", else the first in the queue). Nothing if there is none.
+    ''' </summary>
+    Public Shared Function ProbeJob(queueName As String) As WindowsJobInfo
+        Dim h As IntPtr = IntPtr.Zero
+        Dim buffer As IntPtr = IntPtr.Zero
+        Try
+            If Not OpenPrinter(queueName, h, IntPtr.Zero) Then Return Nothing
+            Dim needed As Integer = 0
+            Dim returned As Integer = 0
+            EnumJobs(h, 0, 64, 2, IntPtr.Zero, 0, needed, returned)
+            If needed <= 0 Then Return Nothing
+            buffer = Marshal.AllocHGlobal(needed)
+            If Not EnumJobs(h, 0, 64, 2, buffer, needed, needed, returned) OrElse returned <= 0 Then Return Nothing
+
+            Dim size As Integer = Marshal.SizeOf(GetType(JOB_INFO_2))
+            Dim chosen As JOB_INFO_2 = Nothing
+            Dim found As Boolean = False
+            For i As Integer = 0 To returned - 1
+                Dim job As JOB_INFO_2 = DirectCast(Marshal.PtrToStructure(IntPtr.Add(buffer, i * size), GetType(JOB_INFO_2)), JOB_INFO_2)
+                If Not found Then
+                    chosen = job
+                    found = True
+                End If
+                If (job.Status And JOB_STATUS_PRINTING) <> 0 Then
+                    chosen = job
+                    Exit For
+                End If
+            Next
+            If Not found Then Return Nothing
+
+            Dim info As New WindowsJobInfo() With {
+                .Document = PtrText(chosen.pDocument),
+                .Owner = PtrText(chosen.pUserName),
+                .Pages = Math.Max(0, chosen.TotalPages)}
+            If chosen.pDevMode <> IntPtr.Zero AndAlso Marshal.ReadInt16(chosen.pDevMode, 68) >= DevModeMinSize Then
+                Dim fields As Integer = Marshal.ReadInt32(chosen.pDevMode, OffsetDmFields)
+                If (fields And DM_COPIES) <> 0 Then
+                    Dim copies As Integer = Marshal.ReadInt16(chosen.pDevMode, OffsetDmCopies)
+                    If copies >= 1 AndAlso copies <= 9999 Then info.Copies = copies
+                End If
+                If (fields And DM_COLOR) <> 0 Then
+                    info.Color = Marshal.ReadInt16(chosen.pDevMode, OffsetDmColor) = DMCOLOR_COLOR
+                End If
+            End If
+            Return info
+        Catch
+            Return Nothing
+        Finally
+            If buffer <> IntPtr.Zero Then Marshal.FreeHGlobal(buffer)
+            If h <> IntPtr.Zero Then ClosePrinter(h)
+        End Try
+    End Function
+
+    ''' <summary>
+    ''' Releases a held job through an installed Windows printer, unchanged ("RAW" pass-through).
+    ''' The printer must use the same driver the job was made with.
+    ''' Throws IOException with a plain message on failure.
+    ''' </summary>
+    Public Shared Sub SendRaw(printerName As String, dataPath As String, documentName As String, progress As Action(Of Long, Long))
+        Dim total As Long = New FileInfo(dataPath).Length
+        Dim h As IntPtr = IntPtr.Zero
+        Dim docStarted As Boolean = False
+        Dim pageStarted As Boolean = False
+        Try
+            If Not OpenPrinter(printerName, h, IntPtr.Zero) Then
+                Throw New IOException("Windows could not open the printer """ & printerName & """ (" & LastErrorText() & ").")
+            End If
+            Dim doc As New DOC_INFO_1() With {
+                .pDocName = If(String.IsNullOrWhiteSpace(documentName), "PrintBill job", documentName),
+                .pOutputFile = Nothing,
+                .pDatatype = "RAW"}
+            If StartDocPrinter(h, 1, doc) = 0 Then
+                Throw New IOException("Windows would not start a job on """ & printerName & """ (" & LastErrorText() & ").")
+            End If
+            docStarted = True
+            If Not StartPagePrinter(h) Then
+                Throw New IOException("Windows would not start the job on """ & printerName & """ (" & LastErrorText() & ").")
+            End If
+            pageStarted = True
+
+            Dim sent As Long = 0
+            Using fs As New FileStream(dataPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536)
+                Dim buffer(65535) As Byte
+                Do
+                    Dim n As Integer = fs.Read(buffer, 0, buffer.Length)
+                    If n <= 0 Then Exit Do
+                    Dim offset As Integer = 0
+                    Do While offset < n
+                        Dim chunk() As Byte = buffer
+                        If offset > 0 Then
+                            chunk = New Byte(n - offset - 1) {}
+                            System.Buffer.BlockCopy(buffer, offset, chunk, 0, n - offset)
+                        End If
+                        Dim written As Integer = 0
+                        If Not WritePrinter(h, chunk, n - offset, written) OrElse written <= 0 Then
+                            Throw New IOException("Sending to """ & printerName & """ stopped after " & sent.ToString("N0") & " of " & total.ToString("N0") & " bytes (" & LastErrorText() & ").")
+                        End If
+                        offset += written
+                        sent += written
+                        If progress IsNot Nothing Then progress(sent, total)
+                    Loop
+                Loop
+            End Using
+        Catch ex As DllNotFoundException
+            Throw New IOException("The Windows print system is not available on this computer.", ex)
+        Finally
+            If h <> IntPtr.Zero Then
+                If pageStarted Then EndPagePrinter(h)
+                If docStarted Then EndDocPrinter(h)
+                ClosePrinter(h)
+            End If
+        End Try
+    End Sub
+
+    Private Shared Function LastErrorText() As String
+        Return New Win32Exception(Marshal.GetLastWin32Error()).Message
+    End Function
+
+    Private Shared Function PtrText(p As IntPtr) As String
+        If p = IntPtr.Zero Then Return ""
+        Return Marshal.PtrToStringUni(p)
+    End Function
+End Class

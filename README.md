@@ -1,0 +1,69 @@
+# PrintBill v1.0.0
+
+Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
+
+By Don Coulson.
+
+## How it works
+
+1. Each PC gets a second printer entry, **Billing Printer**, that uses the real printer's own driver.
+2. That entry sends its output to PrintBill on the same PC (127.0.0.1, port 9101) instead of to the printer.
+3. PrintBill holds the job, asks for the **billing number** and **Black & White or Color**, then sends the job to the real printer unchanged.
+4. The job is written to a database on that PC: date, billing number, document, pages, type, price per page, total.
+
+## Build
+
+1. Open `PrintBill.sln` in Visual Studio.
+2. Set the configuration to **Release** and build.
+3. The program is the single file `bin\Release\net48\PrintBill.exe`. It needs Windows 10 or 11 and nothing else.
+
+## Set up a PC
+
+1. Copy `PrintBill.exe` to the PC and run it. Settings opens the first time.
+2. Under **1. Real printer**, choose one:
+   - **Network printer at IP address** – enter the printer's IP and press **Test**.
+   - **Installed Windows printer** – pick the printer (use this for a USB or shared printer).
+3. Under **2. Billing Printer**, pick the real printer under **Use the same driver as**, then press **Create Billing Printer…** and approve the administrator prompt.
+4. Under **3. Price per page**, enter the Black & White and Color prices.
+5. Under **4. This PC**, press **Install for this user** so PrintBill starts at sign-in.
+6. Press **Save**.
+7. Print a test page to **Billing Printer** and confirm the prompt appears and the page prints.
+8. Remove or rename the direct printer entry so people cannot print around PrintBill. (If jobs are released through an installed Windows printer, that entry has to stay.)
+
+To script step 3 on many PCs, use **Copy setup commands** and run the copied PowerShell as administrator.
+
+## Daily use
+
+1. Print to **Billing Printer**.
+2. Enter the billing number, choose Black & White or Color, check the page count, press **Print**.
+3. **Cancel print** discards the job; nothing prints and nothing is logged.
+
+Right-click the PrintBill icon near the clock for **Print Log** and **Settings**. The log filters by date and billing number, shows totals per billing number, and exports to Excel.
+
+## Where things are kept
+
+| What | Where |
+| --- | --- |
+| Database (standard SQLite file) | `%LOCALAPPDATA%\PrintBill\PrintBill.db` |
+| Jobs waiting for a billing number | `%LOCALAPPDATA%\PrintBill\hold` |
+| Installed program | `%LOCALAPPDATA%\Programs\PrintBill` |
+
+Each Windows user on each PC has their own database. Use **Export to Excel** to combine PCs.
+
+## Things to know
+
+- **Page counts** are read from the print data for PCL 6, PCL 5 and PostScript drivers. For other printer languages PrintBill uses the count Windows reports. Either way the number can be corrected in the prompt. Pages are printed sides.
+- **Color or Black & White** is chosen by the person printing. PrintBill pre-selects it when the job says how it was sent.
+- **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
+- **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.
+- **One PrintBill per PC.** If two people are signed in at once, the first one's PrintBill receives every job.
+- **Billing Printer shows Offline:** open its port in Printer properties > Ports > Configure Port and clear **SNMP Status Enabled**.
+- **Printer options missing** (trays, finisher): set them under Printer properties > Device Settings on Billing Printer. It cannot query the printer for them itself.
+- **Tuning page counts:** tick **Keep a copy of the most recent job's data** in Settings, print one job, and send `last-job-sample.prn` from the data folder.
+
+## Repository layout
+
+- Root: the Visual Studio solution and all program source files.
+- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release and Excel export (run on .NET 8, not part of the solution).
+- `tests/UiShots`: shows each window on its own for visual checks.
+- `docs/`: design and build plan.

@@ -1,0 +1,406 @@
+Option Strict On
+Option Explicit On
+
+Imports System
+Imports System.Collections.Generic
+Imports System.Diagnostics
+Imports System.Drawing
+Imports System.Net.Sockets
+Imports System.Windows.Forms
+
+''' <summary>Settings: where jobs are released, the Billing Printer entry, prices, and install options.</summary>
+Public Class SettingsForm
+    Inherits Form
+
+    Private ReadOnly _original As AppSettings
+
+    Private ReadOnly _optIp As New RadioButton()
+    Private ReadOnly _txtHost As New TextBox()
+    Private ReadOnly _numTargetPort As New NumericUpDown()
+    Private ReadOnly _btnTest As Button = Ui.MakeButton("Test")
+    Private ReadOnly _optPrinter As New RadioButton()
+    Private ReadOnly _cboTargetPrinter As New ComboBox()
+
+    Private ReadOnly _txtQueue As New TextBox()
+    Private ReadOnly _numListenPort As New NumericUpDown()
+    Private ReadOnly _lblListenStatus As New Label()
+    Private ReadOnly _cboDriverSource As New ComboBox()
+    Private ReadOnly _btnCreate As Button = Ui.MakeButton("Create Billing Printer…")
+    Private ReadOnly _btnCopy As Button = Ui.MakeButton("Copy setup commands")
+
+    Private ReadOnly _numBw As New NumericUpDown()
+    Private ReadOnly _numColor As New NumericUpDown()
+
+    Private ReadOnly _chkStartup As New CheckBox()
+    Private ReadOnly _chkSample As New CheckBox()
+    Private ReadOnly _btnInstall As Button = Ui.MakeButton("Install for this user")
+    Private ReadOnly _btnUninstall As Button = Ui.MakeButton("Uninstall…")
+    Private ReadOnly _btnOpenFolder As Button = Ui.MakeButton("Open data folder")
+
+    Private ReadOnly _btnSave As Button = Ui.MakeButton("Save")
+    Private ReadOnly _btnCancel As Button = Ui.MakeButton("Cancel")
+
+    ''' <summary>The edited settings (valid after ShowDialog returns OK).</summary>
+    Public Property Result As AppSettings
+
+    ''' <summary>True when the user chose Uninstall; the caller removes PrintBill and exits.</summary>
+    Public Property UninstallRequested As Boolean
+
+    Public Sub New(settings As AppSettings, listenerStatus As String)
+        _original = settings
+
+        SuspendLayout()
+        Ui.Prepare(Me)
+        Text = "Settings - " & Ui.Title
+        FormBorderStyle = FormBorderStyle.FixedDialog
+        MaximizeBox = False
+        MinimizeBox = False
+        StartPosition = FormStartPosition.CenterScreen
+        AutoSize = True
+        AutoSizeMode = AutoSizeMode.GrowAndShrink
+
+        Dim printers As List(Of String) = Spooler.InstalledPrinters()
+        Const WrapWidth As Integer = 560
+        Dim indent As New Padding(14, 0, 0, 0)
+
+        Dim root As TableLayoutPanel = Ui.MakeTable(1)
+        root.Padding = New Padding(14)
+        root.Location = New Point(0, 0)
+
+        ' ------------------------------------------------ 1. real printer
+        root.Controls.Add(Ui.MakeLabel("1.  Real printer - where held jobs are released", True))
+        Dim t1 As TableLayoutPanel = Ui.MakeTable(2)
+        t1.Margin = indent
+
+        _optIp.Text = "Network printer at IP &address:"
+        _optIp.AutoSize = True
+        _optIp.Margin = New Padding(3, 5, 8, 3)
+        _txtHost.Width = 150
+        _txtHost.MaxLength = 255
+        _txtHost.Text = settings.TargetHost
+        ConfigurePort(_numTargetPort, settings.TargetPort)
+        _btnTest.Margin = New Padding(8, 1, 3, 1)
+        t1.Controls.Add(_optIp, 0, 0)
+        t1.Controls.Add(Ui.MakeFlow(_txtHost, Ui.MakeLabel("port"), _numTargetPort, _btnTest), 1, 0)
+
+        _optPrinter.Text = "Installed &Windows printer:"
+        _optPrinter.AutoSize = True
+        _optPrinter.Margin = New Padding(3, 5, 8, 3)
+        _cboTargetPrinter.DropDownStyle = ComboBoxStyle.DropDownList
+        _cboTargetPrinter.Width = 330
+        FillPrinters(_cboTargetPrinter, printers, settings.BillingQueueName, settings.TargetPrinter)
+        t1.Controls.Add(_optPrinter, 0, 1)
+        t1.Controls.Add(_cboTargetPrinter, 1, 1)
+        root.Controls.Add(t1)
+
+        Dim hint1 As Label = Ui.MakeHint("Use the IP address when the printer is on the network (most office printers accept jobs on port 9100). " &
+                                        "Use the installed printer for a USB or shared printer.", WrapWidth)
+        hint1.Margin = New Padding(17, 2, 3, 12)
+        root.Controls.Add(hint1)
+
+        If settings.TargetMode = AppSettings.ModePrinter Then _optPrinter.Checked = True Else _optIp.Checked = True
+
+        ' -------------------------------------------- 2. billing printer
+        root.Controls.Add(Ui.MakeLabel("2.  Billing Printer - the entry people print to", True))
+        Dim t2 As TableLayoutPanel = Ui.MakeTable(2)
+        t2.Margin = indent
+
+        _txtQueue.Width = 230
+        _txtQueue.MaxLength = 200
+        _txtQueue.Text = settings.BillingQueueName
+        t2.Controls.Add(Ui.MakeLabel("Name:"), 0, 0)
+        t2.Controls.Add(_txtQueue, 1, 0)
+
+        ConfigurePort(_numListenPort, settings.ListenPort)
+        _lblListenStatus.AutoSize = True
+        _lblListenStatus.Text = listenerStatus
+        _lblListenStatus.ForeColor = SystemColors.GrayText
+        _lblListenStatus.Margin = New Padding(8, 6, 3, 3)
+        _lblListenStatus.UseMnemonic = False
+        t2.Controls.Add(Ui.MakeLabel("PrintBill listens on port:"), 0, 1)
+        t2.Controls.Add(Ui.MakeFlow(_numListenPort, _lblListenStatus), 1, 1)
+
+        _cboDriverSource.DropDownStyle = ComboBoxStyle.DropDownList
+        _cboDriverSource.Width = 330
+        FillPrinters(_cboDriverSource, printers, settings.BillingQueueName, settings.TargetPrinter)
+        t2.Controls.Add(Ui.MakeLabel("Use the same driver as:"), 0, 2)
+        t2.Controls.Add(_cboDriverSource, 1, 2)
+
+        Dim setupButtons As FlowLayoutPanel = Ui.MakeFlow(_btnCreate, _btnCopy)
+        setupButtons.Margin = New Padding(0, 4, 0, 0)
+        t2.Controls.Add(setupButtons, 1, 3)
+        root.Controls.Add(t2)
+
+        Dim hint2 As Label = Ui.MakeHint("Creating the entry is a one-time step on each PC and needs an administrator. It adds a printer that uses the real " &
+                                        "printer's driver but hands its output to PrintBill, which holds it until a billing number is entered.", WrapWidth)
+        hint2.Margin = New Padding(17, 2, 3, 12)
+        root.Controls.Add(hint2)
+
+        ' ------------------------------------------------------ 3. prices
+        root.Controls.Add(Ui.MakeLabel("3.  Price per page", True))
+        ConfigurePrice(_numBw, settings.PriceBw)
+        ConfigurePrice(_numColor, settings.PriceColor)
+        Dim colorLabel As Label = Ui.MakeLabel("Color:")
+        colorLabel.Margin = New Padding(20, 6, 8, 6)
+        Dim prices As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("Black && White:"), _numBw, colorLabel, _numColor)
+        prices.Margin = New Padding(14, 0, 0, 12)
+        root.Controls.Add(prices)
+
+        ' ----------------------------------------------------- 4. this PC
+        root.Controls.Add(Ui.MakeLabel("4.  This PC", True))
+        _chkStartup.Text = "&Start PrintBill when I sign in to Windows"
+        _chkStartup.AutoSize = True
+        _chkStartup.Margin = New Padding(17, 3, 3, 0)
+        _chkStartup.Checked = Installer.GetStartWithWindows()
+        root.Controls.Add(_chkStartup)
+        _chkSample.Text = "&Keep a copy of the most recent job's data (for troubleshooting page counts)"
+        _chkSample.AutoSize = True
+        _chkSample.Margin = New Padding(17, 3, 3, 3)
+        _chkSample.Checked = settings.KeepSample
+        root.Controls.Add(_chkSample)
+        Dim pcButtons As FlowLayoutPanel = Ui.MakeFlow(_btnInstall, _btnUninstall, _btnOpenFolder)
+        pcButtons.Margin = New Padding(14, 4, 0, 0)
+        root.Controls.Add(pcButtons)
+        Dim dbHint As Label = Ui.MakeHint("Database: " & AppPaths.DatabasePath, WrapWidth)
+        dbHint.Margin = New Padding(17, 4, 3, 8)
+        dbHint.UseMnemonic = False
+        root.Controls.Add(dbHint)
+
+        ' -------------------------------------------------------- buttons
+        Dim bottom As FlowLayoutPanel = Ui.MakeFlow(_btnSave, _btnCancel)
+        bottom.Anchor = AnchorStyles.Right
+        bottom.Margin = New Padding(0, 6, 0, 0)
+        root.Controls.Add(bottom)
+
+        Controls.Add(root)
+        AcceptButton = _btnSave
+        CancelButton = _btnCancel
+
+        AddHandler _optIp.CheckedChanged, Sub() UpdateEnabled()
+        AddHandler _optPrinter.CheckedChanged, Sub() UpdateEnabled()
+        AddHandler _cboTargetPrinter.SelectedIndexChanged, AddressOf OnTargetPrinterChanged
+        AddHandler _btnTest.Click, AddressOf OnTestClick
+        AddHandler _btnCreate.Click, AddressOf OnCreateClick
+        AddHandler _btnCopy.Click, AddressOf OnCopyClick
+        AddHandler _btnInstall.Click, AddressOf OnInstallClick
+        AddHandler _btnUninstall.Click, AddressOf OnUninstallClick
+        AddHandler _btnOpenFolder.Click, AddressOf OnOpenFolderClick
+        AddHandler _btnSave.Click, AddressOf OnSaveClick
+        UpdateEnabled()
+
+        ResumeLayout(False)
+        PerformLayout()
+    End Sub
+
+    Private Shared Sub ConfigurePort(n As NumericUpDown, value As Integer)
+        n.Minimum = 1
+        n.Maximum = 65535
+        n.Width = 70
+        n.Value = Math.Max(1, Math.Min(65535, value))
+    End Sub
+
+    Private Shared Sub ConfigurePrice(n As NumericUpDown, value As Decimal)
+        n.DecimalPlaces = 4
+        n.Increment = 0.01D
+        n.Minimum = 0
+        n.Maximum = 1000
+        n.Width = 90
+        n.Value = Math.Max(0D, Math.Min(1000D, value))
+    End Sub
+
+    ''' <summary>Lists installed printers, leaving out the Billing Printer itself, and selects the given one.</summary>
+    Private Shared Sub FillPrinters(combo As ComboBox, printers As List(Of String), billingName As String, selected As String)
+        For Each p In printers
+            If Not String.Equals(p, billingName, StringComparison.OrdinalIgnoreCase) Then combo.Items.Add(p)
+        Next
+        If Not String.IsNullOrWhiteSpace(selected) Then
+            Dim index As Integer = combo.FindStringExact(selected)
+            If index < 0 Then index = combo.Items.Add(selected)
+            combo.SelectedIndex = index
+        End If
+    End Sub
+
+    Private Sub UpdateEnabled()
+        _txtHost.Enabled = _optIp.Checked
+        _numTargetPort.Enabled = _optIp.Checked
+        _btnTest.Enabled = _optIp.Checked
+        _cboTargetPrinter.Enabled = _optPrinter.Checked
+    End Sub
+
+    Private Sub OnTargetPrinterChanged(sender As Object, e As EventArgs)
+        ' The Billing Printer normally copies the driver of the printer it releases to.
+        If _cboDriverSource.SelectedIndex < 0 AndAlso _cboTargetPrinter.SelectedItem IsNot Nothing Then
+            _cboDriverSource.SelectedIndex = _cboDriverSource.FindStringExact(CStr(_cboTargetPrinter.SelectedItem))
+        End If
+    End Sub
+
+    Private Sub OnTestClick(sender As Object, e As EventArgs)
+        Dim host As String = _txtHost.Text.Trim()
+        Dim port As Integer = CInt(_numTargetPort.Value)
+        If host.Length = 0 Then
+            Ui.Warn(Me, "Enter the printer's IP address first.")
+            Return
+        End If
+        If IsThisProgram(host, port) Then
+            Ui.Warn(Me, "That address is PrintBill itself. Enter the real printer's IP address.")
+            Return
+        End If
+        Cursor = Cursors.WaitCursor
+        Try
+            Using client As New TcpClient()
+                Dim ar As IAsyncResult = client.BeginConnect(host, port, Nothing, Nothing)
+                If Not ar.AsyncWaitHandle.WaitOne(5000) Then
+                    Cursor = Cursors.Default
+                    Ui.Warn(Me, "No answer from " & host & " on port " & port.ToString() & " within 5 seconds." & Environment.NewLine & Environment.NewLine &
+                            "Check the address, that the printer is on, and that it accepts direct (port 9100 / RAW) printing.")
+                    Return
+                End If
+                client.EndConnect(ar)
+            End Using
+            Cursor = Cursors.Default
+            Ui.Info(Me, "The printer at " & host & " answered on port " & port.ToString() & ".")
+        Catch ex As Exception
+            Cursor = Cursors.Default
+            Ui.Warn(Me, "Could not connect to " & host & " on port " & port.ToString() & "." & Environment.NewLine & Environment.NewLine & ex.Message)
+        End Try
+    End Sub
+
+    Private Function IsThisProgram(host As String, port As Integer) As Boolean
+        Dim local As Boolean = host = "127.0.0.1" OrElse host = "::1" OrElse
+            String.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) OrElse
+            String.Equals(host, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+        Return local AndAlso port = CInt(_numListenPort.Value)
+    End Function
+
+    ''' <summary>Looks up the driver of the printer picked under "Use the same driver as".</summary>
+    Private Function ChosenDriver(warn As Boolean) As String
+        If _cboDriverSource.SelectedItem Is Nothing Then
+            If warn Then Ui.Warn(Me, "Under ""Use the same driver as"", choose the real printer as it is installed on this PC.")
+            Return Nothing
+        End If
+        Dim details As Spooler.PrinterDetails = Spooler.GetDetails(CStr(_cboDriverSource.SelectedItem))
+        If details Is Nothing OrElse String.IsNullOrWhiteSpace(details.Driver) Then
+            If warn Then Ui.Warn(Me, "Windows did not report a driver for """ & CStr(_cboDriverSource.SelectedItem) & """.")
+            Return Nothing
+        End If
+        Return details.Driver
+    End Function
+
+    Private Sub OnCreateClick(sender As Object, e As EventArgs)
+        Dim name As String = _txtQueue.Text.Trim()
+        If name.Length = 0 Then
+            Ui.Warn(Me, "Enter a name for the Billing Printer.")
+            Return
+        End If
+        Dim driver As String = ChosenDriver(True)
+        If driver Is Nothing Then Return
+        Dim port As Integer = CInt(_numListenPort.Value)
+        If Not Ui.Confirm(Me, "Create the printer """ & name & """?" & Environment.NewLine & Environment.NewLine &
+                          "Driver: " & driver & Environment.NewLine &
+                          "Sends to: PrintBill on this PC, port " & port.ToString() & Environment.NewLine & Environment.NewLine &
+                          "Windows will ask for an administrator.") Then Return
+        Dim message As String = Nothing
+        Cursor = Cursors.WaitCursor
+        Dim ok As Boolean = PrinterSetup.CreateBillingPrinter(name, driver, port, message)
+        Cursor = Cursors.Default
+        If ok Then
+            Ui.Info(Me, message & Environment.NewLine & Environment.NewLine &
+                    "Press Save to keep these settings. People should now print to """ & name & """.")
+        Else
+            Ui.Warn(Me, "The Billing Printer was not created." & Environment.NewLine & Environment.NewLine & message)
+        End If
+    End Sub
+
+    Private Sub OnCopyClick(sender As Object, e As EventArgs)
+        Dim driver As String = ChosenDriver(False)
+        If driver Is Nothing Then driver = "<driver name of the real printer>"
+        Dim text As String = "# Run in PowerShell as administrator" & Environment.NewLine &
+                             PrinterSetup.CommandText(_txtQueue.Text.Trim(), driver, CInt(_numListenPort.Value))
+        Try
+            Clipboard.SetText(text)
+            Ui.Info(Me, "The PowerShell commands that create the Billing Printer were copied. Paste them into PowerShell run as administrator.")
+        Catch ex As Exception
+            Ui.Warn(Me, "The commands could not be copied: " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub OnInstallClick(sender As Object, e As EventArgs)
+        Try
+            Installer.InstallForUser()
+            _chkStartup.Checked = True
+            Ui.Info(Me, "PrintBill is installed for this user:" & Environment.NewLine & Installer.InstalledExe & Environment.NewLine & Environment.NewLine &
+                    "It has a Start Menu shortcut and will start when you sign in." &
+                    If(Installer.IsRunningInstalledCopy, "", Environment.NewLine & "The copy you started is still the one running until then."))
+        Catch ex As Exception
+            Ui.Warn(Me, "PrintBill could not be installed: " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub OnUninstallClick(sender As Object, e As EventArgs)
+        If Not Ui.Confirm(Me, "Remove PrintBill from this user's account and close it?" & Environment.NewLine & Environment.NewLine &
+                          "The print log database is kept. The Billing Printer entry is not removed - delete it in Windows ""Printers && scanners"".") Then Return
+        UninstallRequested = True
+        DialogResult = DialogResult.Cancel
+        Close()
+    End Sub
+
+    Private Sub OnOpenFolderClick(sender As Object, e As EventArgs)
+        Try
+            Process.Start(AppPaths.DataDir)
+        Catch ex As Exception
+            Ui.Warn(Me, "The folder could not be opened: " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub OnSaveClick(sender As Object, e As EventArgs)
+        Dim s As New AppSettings() With {
+            .BillingQueueName = _txtQueue.Text.Trim(),
+            .ListenPort = CInt(_numListenPort.Value),
+            .TargetMode = If(_optPrinter.Checked, AppSettings.ModePrinter, AppSettings.ModeIp),
+            .TargetHost = _txtHost.Text.Trim(),
+            .TargetPort = CInt(_numTargetPort.Value),
+            .TargetPrinter = If(_cboTargetPrinter.SelectedItem Is Nothing, "", CStr(_cboTargetPrinter.SelectedItem)),
+            .PriceBw = _numBw.Value,
+            .PriceColor = _numColor.Value,
+            .KeepSample = _chkSample.Checked}
+
+        If s.BillingQueueName.Length = 0 Then
+            Ui.Warn(Me, "Enter a name for the Billing Printer.")
+            _txtQueue.Focus()
+            Return
+        End If
+        If s.TargetMode = AppSettings.ModeIp Then
+            If s.TargetHost.Length = 0 Then
+                Ui.Warn(Me, "Enter the real printer's IP address, or choose an installed Windows printer.")
+                _txtHost.Focus()
+                Return
+            End If
+            If IsThisProgram(s.TargetHost, s.TargetPort) Then
+                Ui.Warn(Me, "That address is PrintBill itself, so jobs would go round in a circle. Enter the real printer's IP address.")
+                _txtHost.Focus()
+                Return
+            End If
+        Else
+            If s.TargetPrinter.Length = 0 Then
+                Ui.Warn(Me, "Choose the installed Windows printer to release jobs to, or enter an IP address.")
+                _cboTargetPrinter.Focus()
+                Return
+            End If
+            If String.Equals(s.TargetPrinter, s.BillingQueueName, StringComparison.OrdinalIgnoreCase) Then
+                Ui.Warn(Me, "Jobs cannot be released to the Billing Printer itself - they would go round in a circle. Choose the real printer.")
+                _cboTargetPrinter.Focus()
+                Return
+            End If
+        End If
+
+        Try
+            If _chkStartup.Checked <> Installer.GetStartWithWindows() Then Installer.SetStartWithWindows(_chkStartup.Checked)
+        Catch ex As Exception
+            Ui.Warn(Me, "The start-with-Windows setting could not be changed: " & ex.Message)
+        End Try
+
+        Result = s
+        DialogResult = DialogResult.OK
+        Close()
+    End Sub
+End Class
