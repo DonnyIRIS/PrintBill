@@ -118,6 +118,14 @@ Public Module Shots
                     Application.Run(first)
                     Console.WriteLine("RESULT " & first.DialogResult.ToString() & " more=" & first.MoreSettingsRequested.ToString() &
                                       If(first.Result Is Nothing, "", " target=" & first.Result.TargetDescription))
+                Case "sendraw"
+                    ' Prints a file through an installed Windows printer exactly as given: sendraw <db> <printer> <file>
+                    Try
+                        Spooler.SendRaw(args(2), args(3), "PrintBill check " & Path.GetFileName(args(3)), Nothing)
+                        Console.WriteLine("SENT ok")
+                    Catch ex As Exception
+                        Console.WriteLine("SENT failed | " & ex.Message)
+                    End Try
                 Case "printers"
                     For Each p In Spooler.ListPrinters("Billing Printer", False)
                         Console.WriteLine("ALL  | " & p.Name & " | " & p.Driver & " | " & p.Port & " | " & p.Host & If(p.Host.Length > 0, ":" & p.HostPort.ToString(), ""))

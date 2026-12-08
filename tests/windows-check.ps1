@@ -142,6 +142,57 @@ if ($madePrinter) {
     Expect (-not (Select-String -Path $listOut -SimpleMatch 'REAL | Billing Printer' -Quiet)) "the Billing Printer is never offered as the real printer"
     Start-Sleep -Seconds 3
     Expect ((RunningCopies).Count -eq 1) "PrintBill is running"
+
+    Step "1f. A document printed to the Billing Printer reaches PrintBill and is held"
+    $hold = Join-Path $dataDir 'hold'
+    function HeldFiles { @(Get-ChildItem -Path $hold -Filter '*.prn' -ErrorAction SilentlyContinue) }
+    function ShowQueue($name) {
+        $jobs = @(Get-PrintJob -PrinterName $name -ErrorAction SilentlyContinue)
+        Write-Host "    queue '$name': $($jobs.Count) job(s)"
+        $jobs | ForEach-Object { Write-Host "      job $($_.Id) | $($_.DocumentName) | $($_.JobStatus) | $($_.Size) bytes" }
+    }
+    function WaitHeld($count, $seconds) {
+        $until = (Get-Date).AddSeconds($seconds)
+        while ((Get-Date) -lt $until) { if ((HeldFiles).Count -ge $count) { return $true }; Start-Sleep -Milliseconds 500 }
+        return $false
+    }
+    $listening = @(Get-NetTCPConnection -LocalPort 9101 -State Listen -ErrorAction SilentlyContinue)
+    Expect ($listening.Count -ge 1) "PrintBill is listening on port 9101"
+    Expect ((HeldFiles).Count -eq 0) "nothing is held to begin with"
+
+    $sample = Join-Path $env:TEMP 'printbill-raw-sample.txt'
+    Set-Content -Path $sample -Value (("PrintBill check line`r`n" * 400) + [char]12) -Encoding ascii -NoNewline
+    $sendOut = Join-Path $env:TEMP 'printbill-sendraw.txt'
+    $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), '"Billing Printer"', "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to the Billing Printer did not finish" }
+    Get-Content $sendOut | ForEach-Object { Write-Host "    $_" }
+    Expect (Select-String -Path $sendOut -SimpleMatch 'SENT ok' -Quiet) "Windows took a job for the Billing Printer"
+    $arrived = WaitHeld 1 60
+    ShowQueue 'Billing Printer'
+    Expect $arrived "the job arrived at PrintBill and is held"
+    Expect ((HeldFiles)[0].Length -eq (Get-Item $sample).Length) "all of it arrived, byte for byte ($((HeldFiles)[0].Length) of $((Get-Item $sample).Length))"
+    $left = $true
+    foreach ($i in 1..40) { if (@(Get-PrintJob -PrinterName 'Billing Printer' -ErrorAction SilentlyContinue).Count -eq 0) { $left = $false; break }; Start-Sleep -Milliseconds 500 }
+    ShowQueue 'Billing Printer'
+    Expect (-not $left) "and it has left the Windows queue"
+
+    # The same through the printer driver, the way a program prints.
+    powershell.exe -NoProfile -Command "'PrintBill check page printed through the driver' | Out-Printer -Name 'Billing Printer'" 2>&1 | ForEach-Object { Write-Host "    $_" }
+    $arrived = WaitHeld 2 90
+    ShowQueue 'Billing Printer'
+    Expect $arrived "a page printed through the driver arrived too"
+    Get-Content (Join-Path $dataDir 'last-job-info.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+
+    # Leave nothing held for the checks that follow.
+    & $installed /stop
+    foreach ($i in 1..40) { if ((RunningCopies).Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }
+    Expect ((RunningCopies).Count -eq 0) "PrintBill stopped with a prompt open"
+    Expect ((HeldFiles).Count -eq 2) "and both jobs are still held"
+    Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
+    Start-Process -FilePath $installed -ArgumentList '/startup'
+    Start-Sleep -Seconds 4
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is running again"
 }
 
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }
