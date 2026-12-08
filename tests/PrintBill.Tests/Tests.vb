@@ -47,6 +47,8 @@ Public Module Tests
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
         Run("export summary and charts", AddressOf TestExportSummary)
+        Run("clients, search and metrics", AddressOf TestClients)
+        Run("monthly report", AddressOf TestMonthReport)
 
         Console.WriteLine()
         Console.WriteLine(_passed.ToString() & " checks passed, " & _failed.ToString() & " failed")
@@ -1109,4 +1111,271 @@ Public Module Tests
         CheckEq(empty.Charts.Count, 0, "an empty export has no charts")
         CheckEq(CInt(SummaryValue(empty, "Jobs")), 0, "an empty export shows zero jobs")
     End Sub
+
+    Private Sub TestClients()
+        Dim dbPath As String = Path.Combine(_tmp, "clients.db")
+        Using s As New Store(dbPath)
+            CheckEq(s.GetClientNames().Count, 0, "clients: none to start with")
+            s.SetClientName("1001", "Acme Corp")
+            s.SetClientName(" 2002-A ", "  Henderson Estate ")
+            Dim names As Dictionary(Of String, String) = s.GetClientNames()
+            CheckEq(names.Count, 2, "clients: two saved")
+            CheckEq(names("1001"), "Acme Corp", "clients: name saved")
+            CheckEq(names("2002-a"), "Henderson Estate", "clients: trimmed, and found whatever the capitals")
+            s.SetClientName("1001", "Acme Corporation")
+            names = s.GetClientNames()
+            CheckEq(names.Count, 2, "clients: renaming does not add a second entry")
+            CheckEq(names("1001"), "Acme Corporation", "clients: renamed")
+            s.SetClientName("2002-a", "   ")
+            CheckEq(s.GetClientNames().ContainsKey("2002-A"), False, "clients: a blank name removes it")
+            s.SetClientName("Müller/7", "Müller GmbH")
+            s.SetClientName("MÜLLER/7", "Mueller")
+            names = s.GetClientNames()
+            CheckEq(names.Count, 2, "clients: one name per billing number, also for letters outside A-Z")
+            CheckEq(names("müller/7"), "Mueller", "clients: latest name wins")
+            s.SetClientName("", "Nobody")
+            CheckEq(s.GetClientNames().Count, 2, "clients: a blank billing number is ignored")
+        End Using
+        Using s As New Store(dbPath)
+            CheckEq(s.GetClientNames()("1001"), "Acme Corporation", "clients: still there after reopening the database")
+        End Using
+        CheckEq(Store.ClientNameOf(Nothing, "1001"), "", "ClientNameOf: no list")
+        CheckEq(Store.ClientNameOf(Store.NewNameMap(), "1001"), "", "ClientNameOf: not in the list")
+
+        ' ---- searching by client name
+        Dim t0 As New DateTime(2026, 11, 3, 9, 0, 0)
+        Dim jobs As New List(Of JobRecord) From {
+            MakeJob("1001", 10, False, 0.1D, t0, "Contract.docx"),
+            MakeJob("1001", 4, True, 0.5D, t0.AddDays(2), "Exhibits.pdf"),
+            MakeJob("2002-A", 6, False, 0.1D, t0.AddDays(3), "Exhibits.pdf"),
+            MakeJob("3310", 2, False, 0.1D, t0.AddDays(4), "Acme letter.docx"),
+            MakeJob("3311", 1, False, 0.1D, t0.AddDays(5), "Notes.docx")}
+        For i As Integer = 0 To jobs.Count - 1
+            jobs(i).Id = i + 1
+        Next
+        Dim map As Dictionary(Of String, String) = Store.NewNameMap()
+        map("1001") = "Acme Corp"
+        map("2002-a") = "Henderson Estate"
+        CheckEq(Ids(Store.Search(jobs, "acme", map)), "1,2,4", "search: finds a client's jobs by name, and documents with that word")
+        CheckEq(Ids(Store.Search(jobs, "henderson", map)), "3", "search: by client name")
+        CheckEq(Ids(Store.Search(jobs, "henderson", Nothing)), "", "search: without names the name is not found")
+        CheckEq(Ids(Store.Search(jobs, "henderson")), "", "search: the older call still works")
+        CheckEq(Ids(Store.Search(jobs, "ACME exhibits", map)), "2", "search: words may be split between name and document")
+        CheckEq(Ids(Store.Search(jobs, "", map)), "1,2,3,4,5", "search: blank shows everything")
+        CheckEq(Ids(Store.Search(jobs, "331", map)), "4,5", "search: part of a billing number")
+
+        Dim sums As List(Of BillingSummary) = Store.Summarize(jobs, map)
+        CheckEq(sums.Count, 4, "summarize with names: four billing numbers")
+        CheckEq(sums(0).ClientName, "Acme Corp", "summarize with names: name filled in")
+        CheckEq(sums(0).DisplayName, "Acme Corp", "summarize with names: shows the name")
+        CheckEq(sums(2).ClientName, "", "summarize with names: blank when there is none")
+        CheckEq(sums(2).DisplayName, "3310", "summarize with names: shows the number when there is no name")
+        CheckEq(sums(0).Pages, 14, "summarize: pages")
+        CheckEq(Store.Summarize(jobs)(0).ClientName, "", "summarize without names still works")
+
+        ' ---- which billing number did they mean?
+        CheckEq(Store.MatchBilling(sums, ""), Nothing, "match: nothing typed")
+        CheckEq(Store.MatchBilling(sums, "   "), Nothing, "match: only spaces typed")
+        CheckEq(Store.MatchBilling(sums, "1001"), "1001", "match: exact billing number")
+        CheckEq(Store.MatchBilling(sums, " 2002-a "), "2002-A", "match: any capitals, spaces ignored")
+        CheckEq(Store.MatchBilling(sums, "acme corp"), "1001", "match: exact client name")
+        CheckEq(Store.MatchBilling(sums, "331"), Nothing, "match: not clear when several are left")
+        CheckEq(Store.MatchBilling(sums, "3310"), "3310", "match: exact number even when another starts the same")
+        Dim narrowed As List(Of BillingSummary) = Store.Summarize(Store.Search(jobs, "hend", map), map)
+        CheckEq(Store.MatchBilling(narrowed, "hend"), "2002-A", "match: the only one left after searching")
+        CheckEq(Store.MatchBilling(New List(Of BillingSummary)(), "zzz"), Nothing, "match: nothing found")
+        map("3310") = "Acme Corp"
+        CheckEq(Store.MatchBilling(Store.Summarize(jobs, map), "Acme Corp"), Nothing, "match: a name shared by two billing numbers picks neither")
+
+        ' ---- metrics
+        Dim none As ClientMetrics = Store.Metrics(New List(Of JobRecord)())
+        CheckEq(none.Jobs, 0, "metrics: no jobs")
+        CheckEq(none.AveragePagesPerJob, 0.0R, "metrics: no jobs, average pages 0")
+        CheckEq(none.AverageAmountPerJob, 0D, "metrics: no jobs, average amount 0")
+        CheckEq(none.ColorShare, 0.0R, "metrics: no jobs, color share 0")
+        Check(Not none.FirstJob.HasValue AndAlso Not none.LastJob.HasValue, "metrics: no jobs, no dates")
+        Dim m As ClientMetrics = Store.Metrics(jobs.Where(Function(j) j.BillingNumber = "1001"))
+        CheckEq(m.Jobs, 2, "metrics: jobs")
+        CheckEq(m.BwPages, 10, "metrics: B&W pages")
+        CheckEq(m.ColorPages, 4, "metrics: color pages")
+        CheckEq(m.Pages, 14, "metrics: pages")
+        CheckEq(m.Amount, 3D, "metrics: amount (10 x 0.10 + 4 x 0.50)")
+        CheckEq(m.AveragePagesPerJob, 7.0R, "metrics: average pages per job")
+        CheckEq(m.AverageAmountPerJob, 1.5D, "metrics: average amount per job")
+        Check(Math.Abs(m.ColorShare - 4.0R / 14.0R) < 0.0000001, "metrics: color share")
+        CheckEq(m.LargestJobPages, 10, "metrics: largest job")
+        CheckEq(m.FirstJob.Value, t0, "metrics: first job")
+        CheckEq(m.LastJob.Value, t0.AddDays(2), "metrics: last job")
+        Dim odd As ClientMetrics = Store.Metrics(New List(Of JobRecord) From {MakeJob("9", 1, False, 0.1D, t0), MakeJob("9", 2, False, 0.1D, t0), MakeJob("9", 2, False, 0.01D, t0)})
+        CheckEq(odd.AveragePagesPerJob, 1.7R, "metrics: average pages to one decimal")
+        CheckEq(odd.AverageAmountPerJob, 0.11D, "metrics: average amount to the cent (0.32 / 3)")
+
+        ' ---- exports carry the client name
+        map = Store.NewNameMap()
+        map("1001") = "Acme Corp"
+        Dim o As New ExportOptions() With {.SearchText = "acme"}
+        CheckEq(Ids(JobExport.Apply(jobs, o, map)), "1,2,4", "export: text filter finds client names")
+        CheckEq(Ids(JobExport.Apply(jobs, o)), "4", "export: without names only the document matches")
+        Dim allRows As List(Of JobRecord) = JobExport.Apply(jobs, New ExportOptions(), map)
+        Dim sheets As List(Of XlsxSheet) = JobExport.BuildSheets(allRows, New ExportOptions(), t0, map)
+        Dim jobsSheet As XlsxSheet = sheets.First(Function(x) x.Name = "Jobs")
+        CheckEq(String.Join("|", jobsSheet.Headers), "Date|Billing number|Client|Document|Pages|Type|Price per page|Total|User|Computer|Printer", "export: Jobs sheet has a Client column")
+        CheckEq(jobsSheet.Formats.Length, jobsSheet.Headers.Length, "export: a format for every Jobs column")
+        CheckEq(jobsSheet.Widths.Length, jobsSheet.Headers.Length, "export: a width for every Jobs column")
+        CheckEq(CStr(jobsSheet.Rows(0)(2)), "Acme Corp", "export: client name on the job's row")
+        CheckEq(CStr(jobsSheet.Rows(2)(2)), "", "export: blank where there is no name")
+        CheckEq(jobsSheet.Rows(0).Length, jobsSheet.Headers.Length, "export: every Jobs row is as wide as the header")
+        Dim billingSheet As XlsxSheet = sheets.First(Function(x) x.Name = "By billing number")
+        CheckEq(String.Join("|", billingSheet.Headers), "Billing number|Client|Jobs|B&W pages|Color pages|B&W amount|Color amount|Total", "export: By billing number has a Client column")
+        CheckEq(CStr(billingSheet.Rows(0)(1)), "Acme Corp", "export: client name beside its billing number")
+        CheckEq(CDec(billingSheet.Rows(0)(7)), 3D, "export: totals still in the right column")
+        Dim plain As List(Of XlsxSheet) = JobExport.BuildSheets(allRows, New ExportOptions(), t0)
+        CheckEq(plain.First(Function(x) x.Name = "Jobs").Headers.Length, 10, "export: no Client column when no names are given")
+        Dim unrelated As Dictionary(Of String, String) = Store.NewNameMap()
+        unrelated("7777") = "Someone else"
+        CheckEq(JobExport.BuildSheets(allRows, New ExportOptions(), t0, unrelated).First(Function(x) x.Name = "Jobs").Headers.Length, 10, "export: no Client column when none of these jobs has a name")
+        XlsxWriter.Write(Path.Combine(_tmp, "example-with-clients.xlsx"), sheets)
+    End Sub
+
+    Private Sub TestMonthReport()
+        Dim jobs As List(Of JobRecord) = SampleJobs()
+        Dim names As Dictionary(Of String, String) = SampleNames()
+        Dim november As List(Of JobRecord) = jobs.Where(Function(j) j.PrintedAt.Year = 2026 AndAlso j.PrintedAt.Month = 11).ToList()
+        Check(november.Count > 20, "month report: the sample has plenty of November jobs")
+
+        Dim report As MonthReport = Store.BuildMonthReport(jobs, names, New Date(2026, 11, 15))
+        CheckEq(report.Month, New Date(2026, 11, 1), "month report: month is its first day")
+        CheckEq(report.Total.Jobs, november.Count, "month report: jobs")
+        CheckEq(report.Total.Amount, november.Sum(Function(j) j.Total), "month report: total amount")
+        CheckEq(report.Total.BwPages + report.Total.ColorPages, november.Sum(Function(j) j.Pages), "month report: pages")
+        CheckEq(report.Lines.Count, november.Select(Function(j) j.BillingNumber).Distinct().Count(), "month report: one line per billing number")
+        Dim ordered As Boolean = True
+        For i As Integer = 1 To report.Lines.Count - 1
+            If JobExport.NaturalCompare(report.Lines(i - 1).BillingNumber, report.Lines(i).BillingNumber) >= 0 Then ordered = False
+        Next
+        Check(ordered, "month report: lines in billing-number order")
+        Dim eachRight As Boolean = True
+        For Each line In report.Lines
+            Dim number As String = line.BillingNumber
+            Dim mine As List(Of JobRecord) = november.Where(Function(j) j.BillingNumber = number).ToList()
+            If line.Jobs <> mine.Count OrElse line.Amount <> mine.Sum(Function(j) j.Total) Then eachRight = False
+        Next
+        Check(eachRight, "month report: each line matches that client's jobs")
+        CheckEq(report.Lines.First(Function(l) l.BillingNumber = "1001").ClientName, "Hartwell Manufacturing", "month report: client name on its line")
+
+        ' The edges of the month.
+        Dim edges As New List(Of JobRecord) From {
+            MakeJob("A", 1, False, 0.1D, New DateTime(2026, 10, 31, 23, 59, 59)),
+            MakeJob("B", 2, False, 0.1D, New DateTime(2026, 11, 1, 0, 0, 0)),
+            MakeJob("C", 3, False, 0.1D, New DateTime(2026, 11, 30, 23, 59, 59)),
+            MakeJob("D", 4, False, 0.1D, New DateTime(2026, 12, 1, 0, 0, 0)),
+            MakeJob("b", 5, True, 0.5D, New DateTime(2026, 11, 12, 12, 0, 0)),
+            MakeJob("C", 9, False, 0.1D, New DateTime(2025, 11, 12, 12, 0, 0))}
+        Dim edge As MonthReport = Store.BuildMonthReport(edges, Nothing, New Date(2026, 11, 1))
+        CheckEq(String.Join(",", edge.Lines.Select(Function(l) l.BillingNumber & ":" & l.Pages.ToString())), "B:7,C:3", "month report: first and last second of the month are in, neighbours and other years are out")
+        CheckEq(edge.Total.Amount, 0.2D + 2.5D + 0.3D, "month report: edge total")
+        Dim nothingPrinted As MonthReport = Store.BuildMonthReport(edges, Nothing, New Date(2027, 2, 1))
+        CheckEq(nothingPrinted.Lines.Count, 0, "month report: an empty month has no lines")
+        CheckEq(nothingPrinted.Total.Amount, 0D, "month report: an empty month totals zero")
+
+        ' ---- the workbook
+        Dim prepared As New DateTime(2026, 11, 30, 16, 45, 0)
+        Dim sheets As List(Of XlsxSheet) = JobExport.BuildMonthlyReport(jobs, names, New Date(2026, 11, 1), prepared)
+        CheckEq(String.Join("|", sheets.Select(Function(s) s.Name)), "Monthly report|Jobs", "month workbook: sheets")
+        Dim sheet As XlsxSheet = sheets(0)
+        Check(CStr(CellOf(sheet, 1, 0)).Contains("November 2026"), "month workbook: title names the month")
+        CheckEq(CInt(SummaryValue(sheet, "Clients")), report.Lines.Count, "month workbook: clients")
+        CheckEq(CInt(SummaryValue(sheet, "Jobs")), november.Count, "month workbook: jobs")
+        CheckEq(CDec(SummaryValue(sheet, "Amount to bill")), report.Total.Amount, "month workbook: amount to bill")
+        CheckEq(sheet.Charts.Count, 1, "month workbook: one chart")
+        Dim chart As XlsxChart = sheet.Charts(0)
+        CheckEq(chart.LastRow - chart.FirstRow + 1, report.Lines.Count, "month workbook: the chart covers every client line")
+        CheckEq(String.Join("|", sheet.Rows(chart.FirstRow - 2).Select(Function(c) CStr(DirectCast(c, XlsxStyled).Value))),
+                "Client|Billing number|Jobs|B&W pages|Color pages|B&W amount|Color amount|Total", "month workbook: table header")
+        Dim tableRight As Boolean = True
+        Dim tableTotal As Decimal = 0
+        For i As Integer = 0 To report.Lines.Count - 1
+            Dim line As BillingSummary = report.Lines(i)
+            Dim excelRow As Integer = chart.FirstRow + i
+            If CStr(CellOf(sheet, excelRow, 0)) <> line.DisplayName OrElse CStr(CellOf(sheet, excelRow, 1)) <> line.BillingNumber OrElse
+               CInt(CellOf(sheet, excelRow, 2)) <> line.Jobs OrElse CDec(CellOf(sheet, excelRow, 7)) <> line.Amount OrElse
+               CDec(CellOf(sheet, excelRow, 5)) + CDec(CellOf(sheet, excelRow, 6)) <> line.Amount Then tableRight = False
+            tableTotal += CDec(CellOf(sheet, excelRow, 7))
+        Next
+        Check(tableRight, "month workbook: every table line matches the report")
+        CheckEq(CStr(CellOf(sheet, chart.LastRow + 1, 0)), "Total", "month workbook: total row follows the last client")
+        CheckEq(CDec(CellOf(sheet, chart.LastRow + 1, 7)), tableTotal, "month workbook: total row equals the lines added up")
+        CheckEq(CDec(CellOf(sheet, chart.LastRow + 1, 7)), november.Sum(Function(j) j.Total), "month workbook: total row equals the month's jobs")
+        CheckEq(CInt(CellOf(sheet, chart.LastRow + 1, 2)), november.Count, "month workbook: total jobs")
+        CheckEq(chart.Series.Count, 2, "month workbook: chart shows B&W and color amounts")
+        CheckEq(chart.Series(0).ValueColumn, 5, "month workbook: chart B&W amount column")
+        CheckEq(chart.Series(1).ValueColumn, 6, "month workbook: chart color amount column")
+        Check(chart.FromRow > chart.LastRow, "month workbook: the chart sits below the table")
+        Dim jobsSheet As XlsxSheet = sheets(1)
+        CheckEq(jobsSheet.Rows.Count, november.Count, "month workbook: Jobs sheet has the month's jobs only")
+        CheckEq(String.Join("|", jobsSheet.Headers), "Date|Billing number|Client|Document|Pages|Type|Price per page|Total|User", "month workbook: Jobs columns")
+        CheckEq(jobsSheet.Rows(0).Length, jobsSheet.Headers.Length, "month workbook: Jobs rows as wide as the header")
+        CheckEq(CStr(jobsSheet.Rows(0)(1)), report.Lines(0).BillingNumber, "month workbook: Jobs sorted by billing number")
+
+        Dim reportPath As String = Path.Combine(_tmp, "example-monthly-report.xlsx")
+        XlsxWriter.Write(reportPath, sheets)
+        Using zip As IO.Compression.ZipArchive = IO.Compression.ZipFile.OpenRead(reportPath)
+            Dim parts As List(Of String) = zip.Entries.Select(Function(e) e.FullName).ToList()
+            Check(parts.Contains("xl/charts/chart1.xml"), "month workbook: chart part written")
+            Dim sheetXml As String
+            Using reader As New StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml").Open())
+                sheetXml = reader.ReadToEnd()
+            End Using
+            Check(sheetXml.Contains("orientation=""portrait"""), "month workbook: prints upright")
+            Check(sheetXml.Contains("fitToWidth=""1"""), "month workbook: prints one page wide")
+            Check(sheetXml.Contains("<sheetFormatPr defaultRowHeight=""15""/>"), "month workbook: row height stated, so the chart lands below the table everywhere")
+            Check(sheetXml.Contains("<row r=""1"" ht=""24"" customHeight=""1"">"), "month workbook: title row has its own height")
+            Dim wellFormed As Boolean = True
+            For Each entry In zip.Entries
+                Try
+                    Using s As Stream = entry.Open()
+                        System.Xml.Linq.XDocument.Load(s)
+                    End Using
+                Catch ex As Exception
+                    wellFormed = False
+                    Console.WriteLine("  not well-formed: " & entry.FullName & " - " & ex.Message)
+                End Try
+            Next
+            Check(wellFormed, "month workbook: every part is well-formed XML")
+        End Using
+
+        ' Without client names the Client column is left out and the chart moves over one column.
+        Dim noNames As List(Of XlsxSheet) = JobExport.BuildMonthlyReport(jobs, Nothing, New Date(2026, 11, 1), prepared)
+        Dim plainChart As XlsxChart = noNames(0).Charts(0)
+        CheckEq(String.Join("|", noNames(0).Rows(plainChart.FirstRow - 2).Select(Function(c) CStr(DirectCast(c, XlsxStyled).Value))),
+                "Billing number|Jobs|B&W pages|Color pages|B&W amount|Color amount|Total", "month workbook without names: table header")
+        CheckEq(plainChart.Series(0).ValueColumn, 4, "month workbook without names: chart B&W amount column")
+        CheckEq(CDec(CellOf(noNames(0), plainChart.LastRow + 1, 6)), november.Sum(Function(j) j.Total), "month workbook without names: total")
+        CheckEq(noNames(1).Headers.Length, 8, "month workbook without names: Jobs has no Client column")
+        XlsxWriter.Write(Path.Combine(_tmp, "example-monthly-report-no-names.xlsx"), noNames)
+
+        ' A month with nothing printed still gives a tidy workbook.
+        Dim emptyMonth As List(Of XlsxSheet) = JobExport.BuildMonthlyReport(jobs, names, New Date(2027, 2, 1), prepared)
+        CheckEq(emptyMonth(0).Charts.Count, 0, "empty month: no chart")
+        CheckEq(CInt(SummaryValue(emptyMonth(0), "Jobs")), 0, "empty month: zero jobs")
+        CheckEq(emptyMonth(1).Rows.Count, 0, "empty month: no job rows")
+        XlsxWriter.Write(Path.Combine(_tmp, "example-monthly-report-empty.xlsx"), emptyMonth)
+    End Sub
+
+    Private Function SampleNames() As Dictionary(Of String, String)
+        Dim names As Dictionary(Of String, String) = Store.NewNameMap()
+        names("1001") = "Hartwell Manufacturing"
+        names("1002") = "Okafor Family Trust"
+        names("1010") = "Bright Path Dental"
+        names("1024") = "Estate of R. Lindqvist"
+        names("2002-A") = "Henderson v. Henderson"
+        names("2015") = "Castillo Holdings LLC"
+        names("2040") = "Maple Street HOA"
+        names("3310") = "Northgate Realty"
+        names("3325") = "Pruitt & Daughters"
+        names("4100") = "Riverside Clinic"
+        names("4175") = "Tanaka Imports"
+        names("5008") = "Whitfield Estate"
+        Return names
+    End Function
 End Module

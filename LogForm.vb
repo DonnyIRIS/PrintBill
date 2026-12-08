@@ -9,8 +9,9 @@ Imports System.Linq
 Imports System.Windows.Forms
 
 ''' <summary>
-''' The Print Log: summary tiles, totals per billing number (click one to see just its jobs),
-''' every billed job, totals by month, search-as-you-type and the Excel export.
+''' The Print Log: a box to find a client or billing number, tiles with that client's figures,
+''' totals per billing number (click one to see just its jobs), every billed job, totals by month,
+''' the month-end report (each client and their total) and the Excel exports.
 ''' </summary>
 Public Class LogForm
     Inherits Form
@@ -35,6 +36,10 @@ Public Class LogForm
     Private ReadOnly _tileBw As New Label()
     Private ReadOnly _tileColor As New Label()
     Private ReadOnly _tileAmount As New Label()
+    Private ReadOnly _tileAvgPages As New Label()
+    Private ReadOnly _tileAvgAmount As New Label()
+    Private ReadOnly _tileColorShare As New Label()
+    Private ReadOnly _tileDates As New Label()
 
     ' Lists
     Private ReadOnly _tabs As New TabControl()
@@ -43,6 +48,13 @@ Public Class LogForm
     Private ReadOnly _gridJobs As New DataGridView()
     Private ReadOnly _gridMonths As New DataGridView()
     Private ReadOnly _lblJobsHeader As New Label()
+    Private ReadOnly _btnClientName As Button = Ui.MakeButton("Client &name…")
+
+    ' Monthly report tab
+    Private ReadOnly _cboMonth As New ComboBox()
+    Private ReadOnly _btnReportExport As Button = Ui.MakeButton("Export this report to E&xcel…")
+    Private ReadOnly _lblReport As New Label()
+    Private ReadOnly _gridReport As New DataGridView()
 
     ' Bottom bar
     Private ReadOnly _lblScope As New Label()
@@ -61,9 +73,32 @@ Public Class LogForm
     Private _shown As New List(Of JobRecord)()
     ''' <summary>The billing number clicked on the left, or Nothing for all of them.</summary>
     Private _selectedBilling As String
+    ''' <summary>True when the search box, not a click, chose the billing number.</summary>
+    Private _autoSelected As Boolean
+    ''' <summary>The search text the last time a billing number was looked for.</summary>
+    Private _lastSearchText As String = ""
+    ''' <summary>Client name for each billing number that has one.</summary>
+    Private _names As Dictionary(Of String, String) = Store.NewNameMap()
+    ''' <summary>The month-end report on screen, and the jobs it was made from.</summary>
+    Private _report As MonthReport
+    Private _reportRows As New List(Of JobRecord)()
     Private _updating As Boolean
 
     Private Const JobsPriceColumn As Integer = 5
+    Private Const ReportTabIndex As Integer = 2
+
+    ''' <summary>An entry in the month list of the Monthly report tab.</summary>
+    Private NotInheritable Class MonthItem
+        Public ReadOnly Month As Date
+
+        Public Sub New(month As Date)
+            Me.Month = month
+        End Sub
+
+        Public Overrides Function ToString() As String
+            Return Month.ToString("MMMM yyyy")
+        End Function
+    End Class
 
     Public Sub New(store As Store, getSettings As Func(Of AppSettings), openSettings As Action, stopProgram As Action)
         _store = store
@@ -75,7 +110,7 @@ Public Class LogForm
         Ui.Prepare(Me)
         Text = "Print Log - " & Ui.Title
         StartPosition = FormStartPosition.CenterScreen
-        ClientSize = New Size(1120, 660)
+        ClientSize = New Size(1200, 720)
         MinimumSize = New Size(820, 480)
 
         Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4}
@@ -92,7 +127,7 @@ Public Class LogForm
         ConfigureDate(_dtTo)
         _btnAll.Margin = New Padding(3, 3, 16, 3)
         Dim filters As FlowLayoutPanel = Ui.MakeFlow(
-            Ui.MakeLabel("&Search:"), _txtSearch,
+            Ui.MakeLabel("&Find client:"), _txtSearch,
             _btnToday, _btnThisMonth, _btnLastMonth, _btnAll,
             Ui.MakeLabel("From:"), _dtFrom, Ui.MakeLabel("To:"), _dtTo)
         filters.WrapContents = True
@@ -102,20 +137,25 @@ Public Class LogForm
 
         ' ------------------------------------------------------------ tiles
         Dim tiles As New TableLayoutPanel() With {
-            .Dock = DockStyle.Fill, .ColumnCount = 4, .RowCount = 1, .AutoSize = True,
+            .Dock = DockStyle.Fill, .ColumnCount = 4, .RowCount = 2, .AutoSize = True,
             .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Padding = New Padding(7, 4, 7, 4)}
         For i As Integer = 1 To 4
             tiles.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 25.0F))
         Next
-        tiles.Controls.Add(MakeTile("Jobs", _tileJobs, False), 0, 0)
-        tiles.Controls.Add(MakeTile("Black & White pages", _tileBw, False), 1, 0)
-        tiles.Controls.Add(MakeTile("Color pages", _tileColor, False), 2, 0)
-        tiles.Controls.Add(MakeTile("Amount to bill", _tileAmount, True), 3, 0)
+        tiles.Controls.Add(MakeTile("Jobs", _tileJobs, False, False), 0, 0)
+        tiles.Controls.Add(MakeTile("Black & White pages", _tileBw, False, False), 1, 0)
+        tiles.Controls.Add(MakeTile("Color pages", _tileColor, False, False), 2, 0)
+        tiles.Controls.Add(MakeTile("Amount to bill", _tileAmount, True, False), 3, 0)
+        tiles.Controls.Add(MakeTile("Average pages per job", _tileAvgPages, False, True), 0, 1)
+        tiles.Controls.Add(MakeTile("Average amount per job", _tileAvgAmount, False, True), 1, 1)
+        tiles.Controls.Add(MakeTile("Color share of pages", _tileColorShare, False, True), 2, 1)
+        tiles.Controls.Add(MakeTile("First job - last job", _tileDates, False, True), 3, 1)
         root.Controls.Add(tiles, 0, 1)
 
         ' ------------------------------------------------------------ lists
         ConfigureGrid(_gridClients)
-        AddColumn(_gridClients, "Billing number", 110, "", DataGridViewContentAlignment.MiddleLeft, False)
+        AddColumn(_gridClients, "Billing number", 92, "", DataGridViewContentAlignment.MiddleLeft, False)
+        AddColumn(_gridClients, "Client", 120, "", DataGridViewContentAlignment.MiddleLeft, False)
         AddColumn(_gridClients, "Jobs", 38, "N0", DataGridViewContentAlignment.MiddleRight, False)
         AddColumn(_gridClients, "B&W", 42, "N0", DataGridViewContentAlignment.MiddleRight, False)
         AddColumn(_gridClients, "Color", 42, "N0", DataGridViewContentAlignment.MiddleRight, False)
@@ -143,16 +183,56 @@ Public Class LogForm
         _split.Dock = DockStyle.Fill
         _split.FixedPanel = FixedPanel.Panel1
         _split.Panel1.Controls.Add(_gridClients)
-        _split.Panel1.Controls.Add(MakeHeader(New Label() With {.Text = "Billing numbers - click one to see only its jobs"}))
+        _split.Panel1.Controls.Add(MakeHeader(New Label() With {.Text = "Clients - click one to see only its jobs"}))
         _split.Panel2.Controls.Add(_gridJobs)
-        _split.Panel2.Controls.Add(MakeHeader(_lblJobsHeader))
+        ' Header of the job list: what is shown, and the button that names the client.
+        MakeHeader(_lblJobsHeader)
+        _lblJobsHeader.Dock = DockStyle.Fill
+        _lblJobsHeader.AutoEllipsis = True
+        _btnClientName.Padding = New Padding(6, 0, 6, 0)
+        _btnClientName.Margin = New Padding(3, 1, 0, 2)
+        _btnClientName.Anchor = AnchorStyles.Right
+        Dim jobsHeader As New TableLayoutPanel() With {
+            .Dock = DockStyle.Top, .ColumnCount = 2, .RowCount = 1, .AutoSize = True,
+            .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Margin = New Padding(0)}
+        jobsHeader.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
+        jobsHeader.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        jobsHeader.Controls.Add(_lblJobsHeader, 0, 0)
+        jobsHeader.Controls.Add(_btnClientName, 1, 0)
+        _split.Panel2.Controls.Add(jobsHeader)
 
-        Dim pageJobs As New TabPage("Jobs by billing number")
+        ' Monthly report: every client printed for in one month, and the total.
+        ConfigureGrid(_gridReport)
+        AddColumn(_gridReport, "Client", 170, "", DataGridViewContentAlignment.MiddleLeft, False)
+        AddColumn(_gridReport, "Billing number", 100, "", DataGridViewContentAlignment.MiddleLeft, False)
+        AddColumn(_gridReport, "Jobs", 50, "N0", DataGridViewContentAlignment.MiddleRight, False)
+        AddColumn(_gridReport, "B&W pages", 70, "N0", DataGridViewContentAlignment.MiddleRight, False)
+        AddColumn(_gridReport, "Color pages", 70, "N0", DataGridViewContentAlignment.MiddleRight, False)
+        AddColumn(_gridReport, "B&W amount", 80, "C2", DataGridViewContentAlignment.MiddleRight, False)
+        AddColumn(_gridReport, "Color amount", 80, "C2", DataGridViewContentAlignment.MiddleRight, False)
+        AddColumn(_gridReport, "Total to bill", 90, "C2", DataGridViewContentAlignment.MiddleRight, False)
+        _cboMonth.DropDownStyle = ComboBoxStyle.DropDownList
+        _cboMonth.Width = 170
+        _cboMonth.MaxDropDownItems = 14
+        _cboMonth.Margin = New Padding(3, 4, 12, 3)
+        _lblReport.AutoSize = True
+        _lblReport.UseMnemonic = False
+        _lblReport.Anchor = AnchorStyles.Left
+        _lblReport.Margin = New Padding(10, 6, 3, 6)
+        Dim reportBar As FlowLayoutPanel = Ui.MakeFlow(Ui.MakeLabel("&Month:"), _cboMonth, _btnReportExport, _lblReport)
+        reportBar.Dock = DockStyle.Top
+        reportBar.Padding = New Padding(4, 6, 4, 4)
+
+        Dim pageJobs As New TabPage("Jobs by client")
         pageJobs.Controls.Add(_split)
         Dim pageMonths As New TabPage("Totals by month")
         pageMonths.Controls.Add(_gridMonths)
+        Dim pageReport As New TabPage("Monthly report")
+        pageReport.Controls.Add(_gridReport)
+        pageReport.Controls.Add(reportBar)
         _tabs.TabPages.Add(pageJobs)
         _tabs.TabPages.Add(pageMonths)
+        _tabs.TabPages.Add(pageReport)
         _tabs.Dock = DockStyle.Fill
         _tabs.Margin = New Padding(8, 2, 8, 2)
         root.Controls.Add(_tabs, 0, 2)
@@ -189,6 +269,28 @@ Public Class LogForm
                                                _searchTimer.Stop()
                                                _searchTimer.Start()
                                            End Sub
+        AddHandler _txtSearch.KeyDown, Sub(sender As Object, e As KeyEventArgs)
+                                           If e.KeyCode <> Keys.Enter Then Return
+                                           ' Enter looks straight away instead of waiting for the pause in typing.
+                                           e.SuppressKeyPress = True
+                                           _searchTimer.Stop()
+                                           ApplySearch()
+                                       End Sub
+        AddHandler _btnClientName.Click, Sub() EditClientName()
+        AddHandler _gridClients.CellDoubleClick, Sub(sender As Object, e As DataGridViewCellEventArgs)
+                                                     If e.RowIndex >= 0 Then EditClientName()
+                                                 End Sub
+        AddHandler _cboMonth.SelectedIndexChanged, Sub()
+                                                       If Not _updating Then ShowReport()
+                                                   End Sub
+        AddHandler _btnReportExport.Click, Sub() ExportReport()
+        AddHandler _tabs.SelectedIndexChanged, Sub()
+                                                   ShowFigures()
+                                                   If _tabs.SelectedIndex = ReportTabIndex Then _gridReport.ClearSelection()
+                                               End Sub
+        AddHandler _gridReport.CellDoubleClick, Sub(sender As Object, e As DataGridViewCellEventArgs)
+                                                    If e.RowIndex >= 0 Then OpenReportLine(e.RowIndex)
+                                                End Sub
         AddHandler _btnToday.Click, Sub() SetRange(Date.Today, Date.Today)
         AddHandler _btnThisMonth.Click, Sub() SetRange(MonthStart(0), MonthStart(1).AddDays(-1))
         AddHandler _btnLastMonth.Click, Sub() SetRange(MonthStart(-1), MonthStart(0).AddDays(-1))
@@ -223,15 +325,26 @@ Public Class LogForm
         SetRange(MonthStart(0), MonthStart(1).AddDays(-1))
     End Sub
 
+    <System.Runtime.InteropServices.DllImport("user32.dll", CharSet:=System.Runtime.InteropServices.CharSet.Unicode)>
+    Private Shared Function SendMessage(hWnd As IntPtr, msg As Integer, wParam As IntPtr, lParam As String) As IntPtr
+    End Function
+
+    Private Const EM_SETCUEBANNER As Integer = &H1501
+
     Protected Overrides Sub OnLoad(e As EventArgs)
         MyBase.OnLoad(e)
+        ' Grey hint inside the empty search box. Decoration only, so any failure is ignored.
+        Try
+            SendMessage(_txtSearch.Handle, EM_SETCUEBANNER, New IntPtr(1), "Client name or billing number")
+        Catch
+        End Try
         ' The billing-number list keeps a fixed width; the job list takes the rest.
         Try
             Dim dpiScale As Single = 1.0F
             Using g As Graphics = CreateGraphics()
                 dpiScale = g.DpiX / 96.0F
             End Using
-            Dim wanted As Integer = CInt(360 * dpiScale)
+            Dim wanted As Integer = CInt(470 * dpiScale)
             If _split.Width > wanted + 200 Then _split.SplitterDistance = wanted
         Catch
         End Try
@@ -248,11 +361,12 @@ Public Class LogForm
         Return New Date(Date.Today.Year, Date.Today.Month, 1).AddMonths(offsetMonths)
     End Function
 
-    Private Shared Function MakeTile(caption As String, value As Label, accent As Boolean) As Control
+    ''' <summary>A white box with a grey caption and a big figure. small = the second, quieter row of tiles.</summary>
+    Private Shared Function MakeTile(caption As String, value As Label, accent As Boolean, small As Boolean) As Control
         Dim tile As New TableLayoutPanel() With {
             .ColumnCount = 1, .RowCount = 2, .Dock = DockStyle.Fill, .AutoSize = True,
             .AutoSizeMode = AutoSizeMode.GrowAndShrink, .BackColor = SystemColors.Window,
-            .Margin = New Padding(4), .Padding = New Padding(12, 8, 12, 8)}
+            .Margin = New Padding(4, If(small, 0, 4), 4, 4), .Padding = If(small, New Padding(12, 5, 12, 5), New Padding(12, 8, 12, 8))}
         tile.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
         Dim captionLabel As New Label() With {
             .Text = caption, .AutoSize = True, .ForeColor = SystemColors.GrayText,
@@ -260,7 +374,7 @@ Public Class LogForm
         value.AutoSize = True
         value.UseMnemonic = False
         value.Margin = New Padding(0)
-        value.Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 8.0F, FontStyle.Bold)
+        value.Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + If(small, 2.0F, 8.0F), FontStyle.Bold)
         value.ForeColor = If(accent, Color.FromArgb(22, 120, 70), SystemColors.ControlText)
         value.Text = "0"
         tile.Controls.Add(captionLabel, 0, 0)
@@ -335,34 +449,56 @@ Public Class LogForm
         If _dtTo.Checked Then toDate = _dtTo.Value.Date
         Try
             _loaded = _store.GetJobs(fromDate, toDate, "")
+            _names = _store.GetClientNames()
         Catch ex As Exception
             Ui.Warn(Me, "The print log could not be read: " & ex.Message)
             Return
         End Try
         ApplySearch()
+        RefreshMonths()
     End Sub
 
-    ''' <summary>Applies the search box and rebuilds the billing-number list.</summary>
+    ''' <summary>
+    ''' Applies the search box and rebuilds the client list. When what was typed points at one client
+    ''' (its billing number, its name, or the only one left), that client is selected so its figures show.
+    ''' </summary>
     Private Sub ApplySearch()
-        _matching = Store.Search(_loaded, _txtSearch.Text)
-        Dim sums As List(Of BillingSummary) = Store.Summarize(_matching)
+        _matching = Store.Search(_loaded, _txtSearch.Text, _names)
+        Dim sums As List(Of BillingSummary) = Store.Summarize(_matching, _names)
+
+        ' Only when the text has changed, so a click on another client is not undone by the next refresh.
+        Dim typed As String = _txtSearch.Text.Trim()
+        If Not String.Equals(typed, _lastSearchText, StringComparison.CurrentCultureIgnoreCase) Then
+            _lastSearchText = typed
+            Dim match As String = Store.MatchBilling(sums, typed)
+            If match IsNot Nothing Then
+                _selectedBilling = match
+                _autoSelected = True
+            ElseIf _autoSelected Then
+                _selectedBilling = Nothing
+                _autoSelected = False
+            End If
+        End If
 
         _updating = True
         Try
             _gridClients.Rows.Clear()
             Dim allIndex As Integer = _gridClients.Rows.Add(
-                "All (" & sums.Count.ToString("N0") & ")", _matching.Count,
+                "All (" & sums.Count.ToString("N0") & ")", "", _matching.Count,
                 sums.Sum(Function(x) x.BwPages), sums.Sum(Function(x) x.ColorPages), sums.Sum(Function(x) x.Amount))
             _gridClients.Rows(allIndex).Tag = Nothing
             _gridClients.Rows(allIndex).DefaultCellStyle.Font = New Font(_gridClients.Font, FontStyle.Bold)
 
             Dim selectIndex As Integer = allIndex
             For Each s In sums
-                Dim index As Integer = _gridClients.Rows.Add(s.BillingNumber, s.Jobs, s.BwPages, s.ColorPages, s.Amount)
+                Dim index As Integer = _gridClients.Rows.Add(s.BillingNumber, s.ClientName, s.Jobs, s.BwPages, s.ColorPages, s.Amount)
                 _gridClients.Rows(index).Tag = s.BillingNumber
                 If _selectedBilling IsNot Nothing AndAlso String.Equals(s.BillingNumber, _selectedBilling, StringComparison.CurrentCultureIgnoreCase) Then selectIndex = index
             Next
-            If selectIndex = allIndex Then _selectedBilling = Nothing
+            If selectIndex = allIndex Then
+                _selectedBilling = Nothing
+                _autoSelected = False
+            End If
 
             _gridClients.ClearSelection()
             _gridClients.Rows(selectIndex).Selected = True
@@ -378,6 +514,7 @@ Public Class LogForm
         Dim chosen As String = TryCast(_gridClients.SelectedRows(0).Tag, String)
         If String.Equals(chosen, _selectedBilling, StringComparison.Ordinal) Then Return
         _selectedBilling = chosen
+        _autoSelected = False
         ApplySelection()
     End Sub
 
@@ -400,27 +537,50 @@ Public Class LogForm
             _gridMonths.Rows.Add(m.Month, m.Jobs, m.BwPages, m.ColorPages, m.BwAmount, m.ColorAmount, m.Amount)
         Next
 
-        Dim bw As Integer = 0
-        Dim color As Integer = 0
-        Dim amount As Decimal = 0
-        For Each r In _shown
-            If r.IsColor Then color += r.Pages Else bw += r.Pages
-            amount += r.Total
-        Next
-        _tileJobs.Text = _shown.Count.ToString("N0")
-        _tileBw.Text = bw.ToString("N0")
-        _tileColor.Text = color.ToString("N0")
-        _tileAmount.Text = Ui.Money(amount)
+        If _selectedBilling Is Nothing Then
+            _lblJobsHeader.Text = "Jobs - all clients"
+        Else
+            Dim name As String = Store.ClientNameOf(_names, _selectedBilling)
+            _lblJobsHeader.Text = "Jobs - " & If(name.Length > 0, name & " (billing number " & _selectedBilling & ")", "billing number " & _selectedBilling & " (no client name yet)")
+        End If
+        ShowFigures()
+    End Sub
 
-        _lblJobsHeader.Text = If(_selectedBilling Is Nothing, "Jobs - all billing numbers", "Jobs - billing number " & _selectedBilling)
-        _lblScope.Text = ScopeText()
+    ''' <summary>
+    ''' Fills the tiles and the line at the bottom: for the jobs listed on the first two tabs,
+    ''' or for the whole month while the Monthly report tab is in front.
+    ''' </summary>
+    Private Sub ShowFigures()
+        Dim onReport As Boolean = _tabs.SelectedIndex = ReportTabIndex AndAlso _report IsNot Nothing
+        Dim metrics As ClientMetrics = Store.Metrics(If(onReport, _reportRows, _shown))
+        _tileJobs.Text = metrics.Jobs.ToString("N0")
+        _tileBw.Text = metrics.BwPages.ToString("N0")
+        _tileColor.Text = metrics.ColorPages.ToString("N0")
+        _tileAmount.Text = Ui.Money(metrics.Amount)
+        _tileAvgPages.Text = If(metrics.Jobs = 0, "-", metrics.AveragePagesPerJob.ToString("N1"))
+        _tileAvgAmount.Text = If(metrics.Jobs = 0, "-", Ui.Money(metrics.AverageAmountPerJob))
+        _tileColorShare.Text = If(metrics.Pages = 0, "-", metrics.ColorShare.ToString("P0"))
+        If Not metrics.FirstJob.HasValue Then
+            _tileDates.Text = "-"
+        ElseIf metrics.FirstJob.Value.Date = metrics.LastJob.Value.Date Then
+            _tileDates.Text = metrics.FirstJob.Value.ToString("d")
+        Else
+            _tileDates.Text = metrics.FirstJob.Value.ToString("d") & " - " & metrics.LastJob.Value.ToString("d")
+        End If
+
+        _lblScope.Text = If(onReport, "Showing: monthly report for " & _report.Month.ToString("MMMM yyyy") & ", all clients", ScopeText())
         UpdateButtons()
     End Sub
 
     ''' <summary>Plain-words description of what is on screen, also used in the export.</summary>
     Private Function ScopeText() As String
         Dim parts As New List(Of String)()
-        parts.Add(If(_selectedBilling Is Nothing, "All billing numbers", "Billing number " & _selectedBilling))
+        If _selectedBilling Is Nothing Then
+            parts.Add("All clients")
+        Else
+            Dim name As String = Store.ClientNameOf(_names, _selectedBilling)
+            parts.Add("Billing number " & _selectedBilling & If(name.Length > 0, " (" & name & ")", ""))
+        End If
         If _dtFrom.Checked AndAlso _dtTo.Checked Then
             parts.Add(If(_dtFrom.Value.Date = _dtTo.Value.Date, _dtFrom.Value.ToString("d"), _dtFrom.Value.ToString("d") & " to " & _dtTo.Value.ToString("d")))
         ElseIf _dtFrom.Checked Then
@@ -449,9 +609,157 @@ Public Class LogForm
     End Function
 
     Private Sub UpdateButtons()
-        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing
+        ' Edit and Delete work on the job list, which is out of sight on the Monthly report tab.
+        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing AndAlso _tabs.SelectedIndex <> ReportTabIndex
         _btnEdit.Enabled = hasJob
         _btnDelete.Enabled = hasJob
+        _btnClientName.Enabled = _selectedBilling IsNot Nothing
+    End Sub
+
+    ''' <summary>Asks for the client name that goes with the selected billing number.</summary>
+    Private Sub EditClientName()
+        If _selectedBilling Is Nothing Then Return
+        Dim number As String = _selectedBilling
+        Dim typed As String = Ui.AskText(Me, "Client name",
+            "Client name for billing number " & number & ":",
+            "The name appears in this window, in the billing prompt and in the reports, and can be typed in the search box. Leave it empty to remove the name.",
+            Store.ClientNameOf(_names, number), 100)
+        If typed Is Nothing Then Return
+        Try
+            _store.SetClientName(number, typed)
+        Catch ex As Exception
+            Ui.Warn(Me, "The client name could not be saved: " & ex.Message)
+        End Try
+        Reload()
+    End Sub
+
+    ' ------------------------------------------------------- monthly report
+
+    ''' <summary>Opens the Monthly report tab.</summary>
+    Public Sub ShowMonthlyReport()
+        _tabs.SelectedIndex = ReportTabIndex
+    End Sub
+
+    ''' <summary>
+    ''' Fills the month list with every month that has jobs (plus this month), keeping the month on screen.
+    ''' The first time, it opens on the newest month that has jobs.
+    ''' </summary>
+    Private Sub RefreshMonths()
+        Dim months As List(Of Date)
+        Try
+            months = _store.GetMonths()
+        Catch
+            months = New List(Of Date)()
+        End Try
+        Dim wanted As Date = If(months.Count > 0, months(0), MonthStart(0))
+        Dim current As MonthItem = TryCast(_cboMonth.SelectedItem, MonthItem)
+        If current IsNot Nothing Then wanted = current.Month
+        If Not months.Contains(MonthStart(0)) Then months.Add(MonthStart(0))
+        If Not months.Contains(wanted) Then months.Add(wanted)
+        months.Sort()
+        months.Reverse()
+
+        _updating = True
+        Try
+            _cboMonth.Items.Clear()
+            For Each entry In months
+                _cboMonth.Items.Add(New MonthItem(entry))
+            Next
+            _cboMonth.SelectedIndex = months.IndexOf(wanted)
+        Finally
+            _updating = False
+        End Try
+        ShowReport()
+    End Sub
+
+    ''' <summary>Shows every client printed for in the chosen month, with a Total line at the end.</summary>
+    Private Sub ShowReport()
+        Dim item As MonthItem = TryCast(_cboMonth.SelectedItem, MonthItem)
+        If item Is Nothing Then Return
+        Try
+            _reportRows = _store.GetJobs(item.Month, item.Month.AddMonths(1).AddDays(-1), "")
+        Catch ex As Exception
+            Ui.Warn(Me, "The print log could not be read: " & ex.Message)
+            Return
+        End Try
+        _report = Store.BuildMonthReport(_reportRows, _names, item.Month)
+
+        _gridReport.Rows.Clear()
+        For Each line In _report.Lines
+            Dim index As Integer = _gridReport.Rows.Add(line.ClientName, line.BillingNumber, line.Jobs, line.BwPages, line.ColorPages, line.BwAmount, line.ColorAmount, line.Amount)
+            _gridReport.Rows(index).Tag = line.BillingNumber
+        Next
+        Dim total As BillingSummary = _report.Total
+        If _report.Lines.Count > 0 Then
+            Dim totalIndex As Integer = _gridReport.Rows.Add("Total", "", total.Jobs, total.BwPages, total.ColorPages, total.BwAmount, total.ColorAmount, total.Amount)
+            _gridReport.Rows(totalIndex).DefaultCellStyle.Font = New Font(_gridReport.Font, FontStyle.Bold)
+            _gridReport.Rows(totalIndex).DefaultCellStyle.BackColor = SystemColors.Control
+        End If
+        _gridReport.ClearSelection()
+
+        If _report.Lines.Count = 0 Then
+            _lblReport.Text = "No jobs were printed in " & item.ToString() & "."
+        Else
+            _lblReport.Text = item.ToString() & ":  " &
+                _report.Lines.Count.ToString("N0") & If(_report.Lines.Count = 1, " client,  ", " clients,  ") &
+                total.Jobs.ToString("N0") & If(total.Jobs = 1, " job,  ", " jobs,  ") &
+                total.Pages.ToString("N0") & If(total.Pages = 1, " page,  ", " pages,  ") &
+                Ui.Money(total.Amount) & " to bill"
+        End If
+        _btnReportExport.Enabled = _report.Lines.Count > 0
+        If _tabs.SelectedIndex = ReportTabIndex Then ShowFigures()
+    End Sub
+
+    ''' <summary>Double-click on a report line: show that client's jobs for the month on the first tab.</summary>
+    Private Sub OpenReportLine(rowIndex As Integer)
+        Dim number As String = TryCast(_gridReport.Rows(rowIndex).Tag, String)
+        If number Is Nothing OrElse _report Is Nothing Then Return
+        _searchTimer.Stop()
+        _updating = True
+        Try
+            _txtSearch.Text = ""
+        Finally
+            _updating = False
+        End Try
+        _searchTimer.Stop()
+        _lastSearchText = ""
+        _selectedBilling = number
+        _autoSelected = False
+        _tabs.SelectedIndex = 0
+        SetRange(_report.Month, _report.Month.AddMonths(1).AddDays(-1))
+    End Sub
+
+    ''' <summary>Writes the month-end report on screen to an Excel file.</summary>
+    Private Sub ExportReport()
+        If _report Is Nothing OrElse _report.Lines.Count = 0 Then Return
+        Dim month As Date = _report.Month
+        Dim rows As List(Of JobRecord) = _reportRows
+        Using dialog As New SaveFileDialog()
+            dialog.Filter = "Excel workbook (*.xlsx)|*.xlsx"
+            dialog.FileName = "PrintBill monthly report " & month.ToString("yyyy-MM") & ".xlsx"
+            dialog.OverwritePrompt = True
+            If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
+            WriteWorkbook(dialog.FileName, JobExport.BuildMonthlyReport(rows, _names, month, DateTime.Now),
+                          "Saved the report for " & month.ToString("MMMM yyyy") & " (" & _report.Lines.Count.ToString("N0") &
+                          If(_report.Lines.Count = 1, " client) to", " clients) to"))
+        End Using
+    End Sub
+
+    ''' <summary>Writes an Excel file and offers to open it. done is the first line of the question, ending in "to".</summary>
+    Private Sub WriteWorkbook(fileName As String, sheets As List(Of XlsxSheet), done As String)
+        Try
+            XlsxWriter.Write(fileName, sheets)
+        Catch ex As Exception
+            Ui.Warn(Me, "The file could not be written (is it open in Excel?): " & ex.Message)
+            Return
+        End Try
+        If Ui.Confirm(Me, done & Environment.NewLine & fileName & Environment.NewLine & Environment.NewLine & "Open it now?") Then
+            Try
+                Process.Start(fileName)
+            Catch ex As Exception
+                Ui.Warn(Me, "The file was saved but could not be opened: " & ex.Message)
+            End Try
+        End If
     End Sub
 
     Private Sub EditSelected()
@@ -506,7 +814,7 @@ Public Class LogForm
 
         Dim options As ExportOptions
         Dim rows As List(Of JobRecord)
-        Using f As New ExportForm(allRows, initial)
+        Using f As New ExportForm(allRows, initial, _names)
             If f.ShowDialog(Me) <> DialogResult.OK Then Return
             options = f.Result
             rows = f.ResultRows
@@ -518,21 +826,8 @@ Public Class LogForm
             dialog.FileName = "PrintBill" & namePart & " " & Date.Today.ToString("yyyy-MM-dd") & ".xlsx"
             dialog.OverwritePrompt = True
             If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
-
-            Try
-                XlsxWriter.Write(dialog.FileName, JobExport.BuildSheets(rows, options, DateTime.Now))
-            Catch ex As Exception
-                Ui.Warn(Me, "The file could not be written (is it open in Excel?): " & ex.Message)
-                Return
-            End Try
-            If Ui.Confirm(Me, "Exported " & rows.Count.ToString("N0") & If(rows.Count = 1, " job to", " jobs to") & Environment.NewLine & dialog.FileName &
-                          Environment.NewLine & Environment.NewLine & "Open it now?") Then
-                Try
-                    Process.Start(dialog.FileName)
-                Catch ex As Exception
-                    Ui.Warn(Me, "The file was saved but could not be opened: " & ex.Message)
-                End Try
-            End If
+            WriteWorkbook(dialog.FileName, JobExport.BuildSheets(rows, options, DateTime.Now, _names),
+                          "Exported " & rows.Count.ToString("N0") & If(rows.Count = 1, " job to", " jobs to"))
         End Using
     End Sub
 

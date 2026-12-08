@@ -117,4 +117,54 @@ Public Module Ui
     Public Function Confirm(owner As IWin32Window, text As String) As Boolean
         Return MessageBox.Show(owner, text, "PrintBill", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) = DialogResult.Yes
     End Function
+
+    ''' <summary>
+    ''' Asks for one line of text. Returns what was typed (trimmed, possibly "") or Nothing when cancelled.
+    ''' </summary>
+    Public Function AskText(owner As IWin32Window, title As String, prompt As String, hint As String, initial As String, maxLength As Integer) As String
+        Using f As New Form()
+            f.SuspendLayout()
+            Prepare(f)
+            f.Text = title
+            f.FormBorderStyle = FormBorderStyle.FixedDialog
+            f.MaximizeBox = False
+            f.MinimizeBox = False
+            f.ShowInTaskbar = False
+            f.StartPosition = FormStartPosition.CenterParent
+            f.AutoSize = True
+            f.AutoSizeMode = AutoSizeMode.GrowAndShrink
+
+            Dim root As TableLayoutPanel = MakeTable(1)
+            root.Padding = New Padding(14)
+            root.Location = New Point(0, 0)
+            Dim promptLabel As Label = MakeLabel(prompt)
+            promptLabel.UseMnemonic = False
+            promptLabel.MaximumSize = New Size(380, 0)
+            root.Controls.Add(promptLabel, 0, 0)
+            Dim box As New TextBox() With {.Width = 380, .MaxLength = maxLength, .Text = If(initial, ""), .Margin = New Padding(3, 2, 3, 6)}
+            root.Controls.Add(box, 0, 1)
+            If Not String.IsNullOrEmpty(hint) Then
+                Dim hintLabel As Label = MakeHint(hint, 380)
+                hintLabel.UseMnemonic = False
+                root.Controls.Add(hintLabel, 0, 2)
+            End If
+            Dim ok As Button = MakeButton("OK")
+            Dim cancel As Button = MakeButton("Cancel")
+            ok.DialogResult = DialogResult.OK
+            cancel.DialogResult = DialogResult.Cancel
+            Dim buttons As FlowLayoutPanel = MakeFlow(ok, cancel)
+            buttons.Anchor = AnchorStyles.Right
+            buttons.Margin = New Padding(0, 6, 0, 0)
+            root.Controls.Add(buttons, 0, 3)
+            f.Controls.Add(root)
+            f.AcceptButton = ok
+            f.CancelButton = cancel
+            f.ResumeLayout(False)
+            f.PerformLayout()
+            box.SelectAll()
+
+            If f.ShowDialog(owner) <> DialogResult.OK Then Return Nothing
+            Return box.Text.Trim()
+        End Using
+    End Function
 End Module

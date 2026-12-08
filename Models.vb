@@ -160,6 +160,8 @@ End Class
 ''' <summary>Totals for one billing number.</summary>
 Public Class BillingSummary
     Public Property BillingNumber As String = ""
+    ''' <summary>The client's name for this billing number, or "" when none has been entered.</summary>
+    Public Property ClientName As String = ""
     Public Property Jobs As Integer
     Public Property BwPages As Integer
     Public Property ColorPages As Integer
@@ -169,6 +171,93 @@ Public Class BillingSummary
     Public ReadOnly Property Amount As Decimal
         Get
             Return BwAmount + ColorAmount
+        End Get
+    End Property
+
+    Public ReadOnly Property Pages As Integer
+        Get
+            Return BwPages + ColorPages
+        End Get
+    End Property
+
+    ''' <summary>The client's name when there is one, otherwise the billing number.</summary>
+    Public ReadOnly Property DisplayName As String
+        Get
+            Return If(String.IsNullOrWhiteSpace(ClientName), BillingNumber, ClientName)
+        End Get
+    End Property
+End Class
+
+''' <summary>The figures shown for one client (or for everything on screen) in the Print Log.</summary>
+Public Class ClientMetrics
+    Public Property Jobs As Integer
+    Public Property BwPages As Integer
+    Public Property ColorPages As Integer
+    Public Property BwAmount As Decimal
+    Public Property ColorAmount As Decimal
+    ''' <summary>When the earliest job was printed. Nothing when there are no jobs.</summary>
+    Public Property FirstJob As DateTime?
+    ''' <summary>When the latest job was printed. Nothing when there are no jobs.</summary>
+    Public Property LastJob As DateTime?
+    ''' <summary>Pages in the biggest single job.</summary>
+    Public Property LargestJobPages As Integer
+
+    Public ReadOnly Property Pages As Integer
+        Get
+            Return BwPages + ColorPages
+        End Get
+    End Property
+
+    Public ReadOnly Property Amount As Decimal
+        Get
+            Return BwAmount + ColorAmount
+        End Get
+    End Property
+
+    ''' <summary>Pages per job, to one decimal. 0 when there are no jobs.</summary>
+    Public ReadOnly Property AveragePagesPerJob As Double
+        Get
+            If Jobs = 0 Then Return 0
+            Return Math.Round(CDbl(Pages) / Jobs, 1, MidpointRounding.AwayFromZero)
+        End Get
+    End Property
+
+    ''' <summary>Amount per job, to the cent. 0 when there are no jobs.</summary>
+    Public ReadOnly Property AverageAmountPerJob As Decimal
+        Get
+            If Jobs = 0 Then Return 0
+            Return Math.Round(Amount / Jobs, 2, MidpointRounding.AwayFromZero)
+        End Get
+    End Property
+
+    ''' <summary>Share of the pages that were color, 0 to 1. 0 when there are no pages.</summary>
+    Public ReadOnly Property ColorShare As Double
+        Get
+            If Pages = 0 Then Return 0
+            Return CDbl(ColorPages) / Pages
+        End Get
+    End Property
+End Class
+
+''' <summary>The month-end report: every client printed for in one calendar month, and the total.</summary>
+Public Class MonthReport
+    ''' <summary>First day of the month.</summary>
+    Public Property Month As Date
+    ''' <summary>One line per billing number, in billing-number order.</summary>
+    Public Property Lines As New List(Of BillingSummary)()
+
+    ''' <summary>All the lines added together.</summary>
+    Public ReadOnly Property Total As BillingSummary
+        Get
+            Dim t As New BillingSummary() With {.BillingNumber = "Total"}
+            For Each line In Lines
+                t.Jobs += line.Jobs
+                t.BwPages += line.BwPages
+                t.ColorPages += line.ColorPages
+                t.BwAmount += line.BwAmount
+                t.ColorAmount += line.ColorAmount
+            Next
+            Return t
         End Get
     End Property
 End Class

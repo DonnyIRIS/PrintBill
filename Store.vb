@@ -30,7 +30,47 @@ Public NotInheritable Class Store
                  "total REAL NOT NULL)")
         _db.Exec("CREATE INDEX IF NOT EXISTS ix_jobs_printed_at ON jobs (printed_at)")
         _db.Exec("CREATE INDEX IF NOT EXISTS ix_jobs_billing ON jobs (billing_number)")
+        _db.Exec("CREATE TABLE IF NOT EXISTS clients (billing_number TEXT PRIMARY KEY, name TEXT NOT NULL)")
     End Sub
+
+    ' ----------------------------------------------------------------- clients
+
+    ''' <summary>An empty billing number -> client name list that finds billing numbers in any case.</summary>
+    Public Shared Function NewNameMap() As Dictionary(Of String, String)
+        Return New Dictionary(Of String, String)(StringComparer.CurrentCultureIgnoreCase)
+    End Function
+
+    ''' <summary>The client name entered for each billing number (only those that have one).</summary>
+    Public Function GetClientNames() As Dictionary(Of String, String)
+        Dim map As Dictionary(Of String, String) = NewNameMap()
+        For Each row In _db.Query("SELECT billing_number, name FROM clients")
+            Dim name As String = Text(row, "name").Trim()
+            If name.Length > 0 Then map(Text(row, "billing_number")) = name
+        Next
+        Return map
+    End Function
+
+    ''' <summary>Sets the client name for a billing number. A blank name removes it.</summary>
+    Public Sub SetClientName(billingNumber As String, name As String)
+        Dim number As String = If(billingNumber, "").Trim()
+        If number.Length = 0 Then Return
+        ' Remove the old entry first, however it was capitalised, so each billing number has one name.
+        For Each row In _db.Query("SELECT billing_number FROM clients")
+            Dim existing As String = Text(row, "billing_number")
+            If String.Equals(existing, number, StringComparison.CurrentCultureIgnoreCase) Then
+                _db.Exec("DELETE FROM clients WHERE billing_number = ?", existing)
+            End If
+        Next
+        Dim clean As String = If(name, "").Trim()
+        If clean.Length > 0 Then _db.Exec("INSERT INTO clients (billing_number, name) VALUES (?, ?)", number, clean)
+    End Sub
+
+    ''' <summary>The name for a billing number, or "" when there is none (names may be Nothing).</summary>
+    Public Shared Function ClientNameOf(names As IDictionary(Of String, String), billingNumber As String) As String
+        Dim name As String = Nothing
+        If names IsNot Nothing AndAlso billingNumber IsNot Nothing AndAlso names.TryGetValue(billingNumber, name) AndAlso name IsNot Nothing Then Return name
+        Return ""
+    End Function
 
     ' ---------------------------------------------------------------- settings
 
@@ -149,13 +189,28 @@ Public NotInheritable Class Store
         Return result
     End Function
 
+    ''' <summary>The first day of every month that has jobs, newest first.</summary>
+    Public Function GetMonths() As List(Of Date)
+        Dim result As New List(Of Date)()
+        For Each row In _db.Query("SELECT DISTINCT substr(printed_at, 1, 7) AS month FROM jobs ORDER BY month DESC")
+            Dim d As DateTime
+            If DateTime.TryParseExact(Text(row, "month") & "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, d) Then result.Add(d)
+        Next
+        Return result
+    End Function
+
     ''' <summary>Totals per billing number, sorted by billing number.</summary>
     Public Shared Function Summarize(rows As IEnumerable(Of JobRecord)) As List(Of BillingSummary)
+        Return Summarize(rows, Nothing)
+    End Function
+
+    ''' <summary>Totals per billing number, sorted by billing number, each with its client name where one is known.</summary>
+    Public Shared Function Summarize(rows As IEnumerable(Of JobRecord), names As IDictionary(Of String, String)) As List(Of BillingSummary)
         Dim map As New Dictionary(Of String, BillingSummary)(StringComparer.CurrentCultureIgnoreCase)
         For Each r In rows
             Dim s As BillingSummary = Nothing
             If Not map.TryGetValue(r.BillingNumber, s) Then
-                s = New BillingSummary() With {.BillingNumber = r.BillingNumber}
+                s = New BillingSummary() With {.BillingNumber = r.BillingNumber, .ClientName = ClientNameOf(names, r.BillingNumber)}
                 map(r.BillingNumber) = s
             End If
             s.Jobs += 1
@@ -197,11 +252,19 @@ Public NotInheritable Class Store
     ''' Blank text returns everything.
     ''' </summary>
     Public Shared Function Search(rows As IEnumerable(Of JobRecord), text As String) As List(Of JobRecord)
+        Return Search(rows, text, Nothing)
+    End Function
+
+    ''' <summary>
+    ''' As Search, but each word may also appear in the client name of the job's billing number.
+    ''' </summary>
+    Public Shared Function Search(rows As IEnumerable(Of JobRecord), text As String, names As IDictionary(Of String, String)) As List(Of JobRecord)
         Dim words() As String = If(text, "").Split(New Char() {" "c, ControlChars.Tab}, StringSplitOptions.RemoveEmptyEntries)
         If words.Length = 0 Then Return rows.ToList()
         Dim result As New List(Of JobRecord)()
         For Each r In rows
-            Dim haystack As String = r.BillingNumber & ControlChars.Lf & r.Document & ControlChars.Lf & r.UserName
+            Dim haystack As String = r.BillingNumber & ControlChars.Lf & r.Document & ControlChars.Lf & r.UserName &
+                                     ControlChars.Lf & ClientNameOf(names, r.BillingNumber)
             Dim all As Boolean = True
             For Each w In words
                 If haystack.IndexOf(w, StringComparison.CurrentCultureIgnoreCase) < 0 Then
@@ -212,6 +275,57 @@ Public NotInheritable Class Store
             If all Then result.Add(r)
         Next
         Return result
+    End Function
+
+    ''' <summary>
+    ''' The one billing number that typed text points at, or Nothing when it is not clear which is meant.
+    ''' It is clear when the text is exactly a billing number, exactly the name of one client,
+    ''' or when only one billing number is left in the list (sums is what the search has already narrowed down to).
+    ''' </summary>
+    Public Shared Function MatchBilling(sums As IEnumerable(Of BillingSummary), text As String) As String
+        Dim wanted As String = If(text, "").Trim()
+        If wanted.Length = 0 OrElse sums Is Nothing Then Return Nothing
+        Dim all As List(Of BillingSummary) = sums.ToList()
+        For Each s In all
+            If String.Equals(s.BillingNumber, wanted, StringComparison.CurrentCultureIgnoreCase) Then Return s.BillingNumber
+        Next
+        Dim byName As List(Of BillingSummary) = all.Where(
+            Function(s) s.ClientName.Length > 0 AndAlso String.Equals(s.ClientName, wanted, StringComparison.CurrentCultureIgnoreCase)).ToList()
+        If byName.Count = 1 Then Return byName(0).BillingNumber
+        If all.Count = 1 Then Return all(0).BillingNumber
+        Return Nothing
+    End Function
+
+    ''' <summary>Jobs, pages, amounts, averages and first/last job for a set of jobs.</summary>
+    Public Shared Function Metrics(rows As IEnumerable(Of JobRecord)) As ClientMetrics
+        Dim m As New ClientMetrics()
+        For Each r In rows
+            m.Jobs += 1
+            If r.IsColor Then
+                m.ColorPages += r.Pages
+                m.ColorAmount += r.Total
+            Else
+                m.BwPages += r.Pages
+                m.BwAmount += r.Total
+            End If
+            If r.Pages > m.LargestJobPages Then m.LargestJobPages = r.Pages
+            If Not m.FirstJob.HasValue OrElse r.PrintedAt < m.FirstJob.Value Then m.FirstJob = r.PrintedAt
+            If Not m.LastJob.HasValue OrElse r.PrintedAt > m.LastJob.Value Then m.LastJob = r.PrintedAt
+        Next
+        Return m
+    End Function
+
+    ''' <summary>
+    ''' The month-end report: one line per billing number that printed in the calendar month containing
+    ''' <paramref name="month"/>, in billing-number order ("200" before "1001"). Jobs outside that month are ignored.
+    ''' </summary>
+    Public Shared Function BuildMonthReport(rows As IEnumerable(Of JobRecord), names As IDictionary(Of String, String), month As Date) As MonthReport
+        Dim first As New Date(month.Year, month.Month, 1)
+        Dim after As Date = first.AddMonths(1)
+        Dim report As New MonthReport() With {.Month = first}
+        report.Lines = Summarize(rows.Where(Function(r) r.PrintedAt >= first AndAlso r.PrintedAt < after), names)
+        report.Lines.Sort(Function(a, b) JobExport.NaturalCompare(a.BillingNumber, b.BillingNumber))
+        Return report
     End Function
 
     Private Shared Function ToRecord(row As Dictionary(Of String, Object)) As JobRecord

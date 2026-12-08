@@ -8,7 +8,7 @@ Imports System.IO
 Imports System.IO.Compression
 Imports System.Text
 
-''' <summary>A cell value with a named look: "title", "subtitle", "section", "header", "value", "valuemoney", "valueint", "valuepercent", "valuedecimal", "money", "int", "price", "datetime".</summary>
+''' <summary>A cell value with a named look: "title", "subtitle", "section", "header", "value", "valuemoney", "valueint", "valuepercent", "valuedecimal", "money", "int", "price", "datetime", "headerright" (a header over numbers), and for the totals row of a table "total", "totalmoney", "totalint".</summary>
 Public Class XlsxStyled
     Public Property Value As Object
     Public Property Style As String
@@ -68,8 +68,10 @@ Public Class XlsxSheet
     ''' </summary>
     Public Property FreeForm As Boolean
     Public Property ShowGridLines As Boolean = True
-    ''' <summary>When printed: landscape, shrunk to fit the width of one page.</summary>
+    ''' <summary>When printed: shrunk to fit the width of one page (landscape unless PrintPortrait is set).</summary>
     Public Property PrintFitToWidth As Boolean
+    ''' <summary>With PrintFitToWidth: print upright instead of sideways (better for a long, narrow list).</summary>
+    Public Property PrintPortrait As Boolean
     Public ReadOnly Property Charts As New List(Of XlsxChart)()
     Public ReadOnly Property Rows As New List(Of Object())()
 End Class
@@ -104,6 +106,10 @@ Public NotInheritable Class XlsxWriter
             Case "valuepercent" : Return 12
             Case "section" : Return 13
             Case "valuedecimal" : Return 14
+            Case "total" : Return 15
+            Case "totalmoney" : Return 16
+            Case "totalint" : Return 17
+            Case "headerright" : Return 18
             Case Else : Return 0
         End Select
     End Function
@@ -269,9 +275,10 @@ Public NotInheritable Class XlsxWriter
         sb.Append("<fill><patternFill patternType=""gray125""/></fill>")
         sb.Append("<fill><patternFill patternType=""solid""><fgColor rgb=""" & navy & """/><bgColor indexed=""64""/></patternFill></fill>")
         sb.Append("</fills>")
-        sb.Append("<borders count=""1""><border><left/><right/><top/><bottom/><diagonal/></border></borders>")
+        sb.Append("<borders count=""2""><border><left/><right/><top/><bottom/><diagonal/></border>" &
+                  "<border><left/><right/><top style=""thin""><color rgb=""" & navy & """/></top><bottom/><diagonal/></border></borders>")
         sb.Append("<cellStyleXfs count=""1""><xf numFmtId=""0"" fontId=""0"" fillId=""0"" borderId=""0""/></cellStyleXfs>")
-        sb.Append("<cellXfs count=""15"">")
+        sb.Append("<cellXfs count=""19"">")
         Dim left As String = "<alignment horizontal=""left""/>"
         sb.Append(Xf(0, 0, 0, ""))        ' 0  plain
         sb.Append(Xf(0, 5, 2, ""))        ' 1  header: white bold on navy
@@ -288,18 +295,23 @@ Public NotInheritable Class XlsxWriter
         sb.Append(Xf(168, 1, 0, left))    ' 12 value: bold percent
         sb.Append(Xf(0, 4, 0, ""))        ' 13 section heading
         sb.Append(Xf(169, 1, 0, left))    ' 14 value: bold, one decimal
+        sb.Append(Xf(0, 1, 0, "", 1))     ' 15 totals row: bold text, line above
+        sb.Append(Xf(166, 1, 0, "", 1))   ' 16 totals row: bold money, line above
+        sb.Append(Xf(167, 1, 0, "", 1))   ' 17 totals row: bold whole number, line above
+        sb.Append(Xf(0, 5, 2, "<alignment horizontal=""right""/>"))   ' 18 header over a column of numbers
         sb.Append("</cellXfs>")
         sb.Append("<cellStyles count=""1""><cellStyle name=""Normal"" xfId=""0"" builtinId=""0""/></cellStyles>")
         sb.Append("</styleSheet>")
         Return sb.ToString()
     End Function
 
-    Private Shared Function Xf(numFmt As Integer, font As Integer, fill As Integer, alignment As String) As String
+    Private Shared Function Xf(numFmt As Integer, font As Integer, fill As Integer, alignment As String, Optional border As Integer = 0) As String
         Dim s As String = "<xf numFmtId=""" & numFmt.ToString(CultureInfo.InvariantCulture) & """ fontId=""" & font.ToString(CultureInfo.InvariantCulture) &
-            """ fillId=""" & fill.ToString(CultureInfo.InvariantCulture) & """ borderId=""0"" xfId=""0"""
+            """ fillId=""" & fill.ToString(CultureInfo.InvariantCulture) & """ borderId=""" & border.ToString(CultureInfo.InvariantCulture) & """ xfId=""0"""
         If numFmt <> 0 Then s &= " applyNumberFormat=""1"""
         If font <> 0 Then s &= " applyFont=""1"""
         If fill <> 0 Then s &= " applyFill=""1"""
+        If border <> 0 Then s &= " applyBorder=""1"""
         If alignment.Length > 0 Then Return s & " applyAlignment=""1"">" & alignment & "</xf>"
         Return s & "/>"
     End Function
@@ -316,6 +328,8 @@ Public NotInheritable Class XlsxWriter
             sb.Append("><pane ySplit=""1"" topLeftCell=""A2"" activePane=""bottomLeft"" state=""frozen""/></sheetView>")
         End If
         sb.Append("</sheetViews>")
+        ' Says how tall an ordinary row is, so programs that place charts by row position agree with Excel.
+        sb.Append("<sheetFormatPr defaultRowHeight=""15""/>")
 
         Dim columnCount As Integer = If(data.FreeForm, data.Widths.Length, data.Headers.Length)
         If columnCount > 0 Then
@@ -347,7 +361,7 @@ Public NotInheritable Class XlsxWriter
                     cells.Append(Cell(c, rowNumber, row(c), format))
                 Next
                 If cells.Length > 0 Then
-                    sb.Append("<row r=""" & rowNumber.ToString(CultureInfo.InvariantCulture) & """>")
+                    sb.Append("<row r=""" & rowNumber.ToString(CultureInfo.InvariantCulture) & """" & RowHeight(row(0)) & ">")
                     sb.Append(cells.ToString())
                     sb.Append("</row>")
                 End If
@@ -360,7 +374,7 @@ Public NotInheritable Class XlsxWriter
         End If
         If data.PrintFitToWidth Then
             sb.Append("<pageMargins left=""0.4"" right=""0.4"" top=""0.5"" bottom=""0.5"" header=""0.3"" footer=""0.3""/>")
-            sb.Append("<pageSetup orientation=""landscape"" fitToWidth=""1"" fitToHeight=""0""/>")
+            sb.Append("<pageSetup orientation=""" & If(data.PrintPortrait, "portrait", "landscape") & """ fitToWidth=""1"" fitToHeight=""0""/>")
         End If
         If hasCharts Then sb.Append("<drawing r:id=""rId1""/>")
         sb.Append("</worksheet>")
@@ -392,6 +406,17 @@ Public NotInheritable Class XlsxWriter
         ' Text keeps a text look only: number formats do not apply to it.
         Dim textStyle As Integer = If(styled IsNot Nothing, style, 0)
         Return TextCell(col, row, Convert.ToString(value, CultureInfo.CurrentCulture), textStyle)
+    End Function
+
+    ''' <summary>Rows that start with a large heading get a fixed height to match their bigger letters.</summary>
+    Private Shared Function RowHeight(firstCell As Object) As String
+        Dim styled As XlsxStyled = TryCast(firstCell, XlsxStyled)
+        If styled Is Nothing Then Return ""
+        Select Case styled.Style
+            Case "title" : Return " ht=""24"" customHeight=""1"""
+            Case "section" : Return " ht=""18"" customHeight=""1"""
+            Case Else : Return ""
+        End Select
     End Function
 
     Private Shared Function NumberCell(col As Integer, row As Integer, number As String, style As Integer) As String

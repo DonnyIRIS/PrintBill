@@ -15,6 +15,22 @@ Public Class ExportForm
     Inherits Form
 
     Private ReadOnly _allRows As List(Of JobRecord)
+    Private ReadOnly _names As IDictionary(Of String, String)
+
+    ''' <summary>A billing number in the tick list, shown with its client name when it has one.</summary>
+    Private NotInheritable Class BillingItem
+        Public ReadOnly Number As String
+        Private ReadOnly _text As String
+
+        Public Sub New(number As String, clientName As String)
+            Me.Number = number
+            _text = If(String.IsNullOrEmpty(clientName), number, number & "  -  " & clientName)
+        End Sub
+
+        Public Overrides Function ToString() As String
+            Return _text
+        End Function
+    End Class
 
     Private ReadOnly _dtFrom As New DateTimePicker()
     Private ReadOnly _dtTo As New DateTimePicker()
@@ -61,8 +77,10 @@ Public Class ExportForm
 
     ''' <param name="allRows">Every job in the log.</param>
     ''' <param name="initial">Starting choices, normally what the Print Log is showing.</param>
-    Public Sub New(allRows As List(Of JobRecord), initial As ExportOptions)
+    ''' <param name="names">Client name per billing number (may be Nothing).</param>
+    Public Sub New(allRows As List(Of JobRecord), initial As ExportOptions, Optional names As IDictionary(Of String, String) = Nothing)
         _allRows = allRows
+        _names = names
 
         SuspendLayout()
         Ui.Prepare(Me)
@@ -106,7 +124,7 @@ Public Class ExportForm
         numbers.Sort(AddressOf JobExport.NaturalCompare)
         Dim preTicked As New HashSet(Of String)(initial.BillingNumbers, StringComparer.CurrentCultureIgnoreCase)
         For Each n In numbers
-            _lstBilling.Items.Add(n, preTicked.Contains(n))
+            _lstBilling.Items.Add(New BillingItem(n, Store.ClientNameOf(names, n)), preTicked.Contains(n))
         Next
         Dim tickButtons As FlowLayoutPanel = Ui.MakeFlow(_btnTickAll, _btnTickNone)
         tickButtons.Margin = New Padding(17, 0, 0, 4)
@@ -148,7 +166,7 @@ Public Class ExportForm
 
         _txtSearch.Width = 230
         _txtSearch.Text = If(initial.SearchText, "")
-        Dim searchHint As Label = Ui.MakeLabel("(billing number, document or user)")
+        Dim searchHint As Label = Ui.MakeLabel("(billing number, client, document or user)")
         searchHint.ForeColor = SystemColors.GrayText
         root.Controls.Add(Ui.MakeLabel("&Text contains:"), 0, row)
         root.Controls.Add(Ui.MakeFlow(_txtSearch, searchHint), 1, row)
@@ -321,7 +339,7 @@ Public Class ExportForm
         If _dtTo.Checked Then o.ToDate = _dtTo.Value.Date
         If _optSomeBilling.Checked Then
             For Each item In _lstBilling.CheckedItems
-                o.BillingNumbers.Add(CStr(item))
+                o.BillingNumbers.Add(DirectCast(item, BillingItem).Number)
             Next
         End If
         o.TypeFilter = CType(Math.Max(0, _cboType.SelectedIndex), ExportTypeFilter)
@@ -358,7 +376,7 @@ Public Class ExportForm
             Return
         End If
 
-        Dim rows As List(Of JobRecord) = JobExport.Apply(_allRows, Collect())
+        Dim rows As List(Of JobRecord) = JobExport.Apply(_allRows, Collect(), _names)
         If rows.Count = 0 Then
             _lblSummary.Text = "No jobs match these choices."
             _lblSummary.ForeColor = Color.Firebrick
@@ -381,7 +399,7 @@ Public Class ExportForm
     Private Sub OnExportClick(sender As Object, e As EventArgs)
         If NothingTicked() Then Return
         Dim o As ExportOptions = Collect()
-        Dim rows As List(Of JobRecord) = JobExport.Apply(_allRows, o)
+        Dim rows As List(Of JobRecord) = JobExport.Apply(_allRows, o, _names)
         If rows.Count = 0 Then Return
         Result = o
         ResultRows = rows

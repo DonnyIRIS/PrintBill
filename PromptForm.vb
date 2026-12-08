@@ -20,6 +20,8 @@ Public Class PromptForm
     Private ReadOnly _release As Action(Of HeldJob, Action(Of Long, Long))
 
     Private ReadOnly _cboBilling As New ComboBox()
+    Private ReadOnly _lblClient As New Label()
+    Private ReadOnly _clientNames As IDictionary(Of String, String)
     Private ReadOnly _numPages As New NumericUpDown()
     Private ReadOnly _optBw As New RadioButton()
     Private ReadOnly _optColor As New RadioButton()
@@ -65,11 +67,14 @@ Public Class PromptForm
         End Get
     End Property
 
-    Public Sub New(job As HeldJob, settings As AppSettings, recentBillingNumbers As IList(Of String), waitingAfterThis As Integer,
+    ''' <param name="clientNames">Client name per billing number (may be Nothing); shown under the box once a known number is typed.</param>
+    Public Sub New(job As HeldJob, settings As AppSettings, recentBillingNumbers As IList(Of String),
+                   clientNames As IDictionary(Of String, String), waitingAfterThis As Integer,
                    release As Action(Of HeldJob, Action(Of Long, Long)))
         _job = job
         _settings = settings
         _release = release
+        _clientNames = clientNames
 
         SuspendLayout()
         Ui.Prepare(Me)
@@ -114,7 +119,21 @@ Public Class PromptForm
         End If
         _cboBilling.AutoCompleteMode = AutoCompleteMode.SuggestAppend
         _cboBilling.AutoCompleteSource = AutoCompleteSource.ListItems
-        root.Controls.Add(_cboBilling, 1, 2)
+        ' The client the number belongs to, so a mistyped number is noticed before it is billed.
+        _lblClient.AutoSize = True
+        _lblClient.UseMnemonic = False
+        _lblClient.ForeColor = SystemColors.GrayText
+        _lblClient.Margin = New Padding(3, 0, 3, 4)
+        _lblClient.MaximumSize = New Size(360, 0)
+        _lblClient.Visible = clientNames IsNot Nothing AndAlso clientNames.Count > 0
+        Dim billingPanel As New FlowLayoutPanel() With {
+            .FlowDirection = FlowDirection.TopDown, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            .WrapContents = False, .Margin = New Padding(0)}
+        billingPanel.Controls.Add(_cboBilling)
+        billingPanel.Controls.Add(_lblClient)
+        root.Controls.Add(billingPanel, 1, 2)
+        AddHandler _cboBilling.TextChanged, Sub() UpdateClient()
+        UpdateClient()
 
         ' Color / B&W
         root.Controls.Add(Ui.MakeLabel("Printed in:"), 0, 3)
@@ -202,6 +221,12 @@ Public Class PromptForm
         MyBase.OnShown(e)
         Activate()
         _cboBilling.Focus()
+    End Sub
+
+    Private Sub UpdateClient()
+        If Not _lblClient.Visible Then Return
+        Dim name As String = Store.ClientNameOf(_clientNames, _cboBilling.Text.Trim())
+        _lblClient.Text = If(name.Length > 0, "Client: " & name, " ")
     End Sub
 
     Private Sub UpdateCost()

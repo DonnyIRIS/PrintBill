@@ -47,6 +47,10 @@ Public Class TrayContext
         menu.Items.Add(_menuWaiting)
         menu.Items.Add(New ToolStripSeparator())
         menu.Items.Add("Print &Log…", Nothing, Sub() ShowLog())
+        menu.Items.Add("&Monthly Report…", Nothing, Sub()
+                                                         ShowLog()
+                                                         If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.ShowMonthlyReport()
+                                                     End Sub)
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
         menu.Items.Add(New ToolStripSeparator())
         menu.Items.Add("S&top PrintBill…", Nothing, Sub() ExitRequested())
@@ -194,13 +198,16 @@ Public Class TrayContext
                 _hold.Remove(job)
             Else
                 Dim recent As List(Of String)
+                Dim clientNames As Dictionary(Of String, String)
                 Try
                     recent = _store.RecentBillingNumbers(25)
+                    clientNames = _store.GetClientNames()
                 Catch
                     recent = New List(Of String)()
+                    clientNames = Store.NewNameMap()
                 End Try
 
-                Using prompt As New PromptForm(job, _settings, recent, _waiting.Count - 1, AddressOf Release)
+                Using prompt As New PromptForm(job, _settings, recent, clientNames, _waiting.Count - 1, AddressOf Release)
                     _currentPrompt = prompt
                     Dim result As DialogResult = prompt.ShowDialog()
                     _currentPrompt = Nothing

@@ -1,4 +1,4 @@
-# PrintBill v1.5.0
+# PrintBill v1.6.0
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -35,20 +35,35 @@ To script step 3 on many PCs, use **Copy setup commands** and run the copied Pow
 ## Daily use
 
 1. Print to **Billing Printer**.
-2. Enter the billing number, choose Black & White or Color, check the page count, press **Print**.
+2. Enter the billing number, choose Black & White or Color, check the page count, press **Print**. When the billing number has a client name, the name shows under the box, so a mistyped number is noticed before it is billed.
 3. **Cancel print** discards the job; nothing prints and nothing is logged.
 
 ## Print Log
 
 Open it with the **PrintBill Log** icon on the desktop, or click the PrintBill icon near the clock.
 
-1. The four tiles show jobs, Black & White pages, color pages and the amount to bill for whatever is on screen.
-2. The list on the left totals each billing number. Click one to see only its jobs; click **All** to go back.
-3. **Search** narrows the list as you type (billing number, document or user).
-4. **Today**, **This month**, **Last month** and **All dates** set the period. It opens on this month.
-5. **Totals by month** shows pages and amounts per month.
-6. **Export to Excel** opens the export options (see below).
-7. **Edit** and **Delete** fix a mistake in one record. **Settings** opens Settings.
+1. **Find client:** type a billing number or a client name. As soon as what you typed points at one client (its exact billing number, its exact name, or the only one left), that client is selected and the tiles show its figures. Part of a document name or user also narrows the list. Clear the box to see everyone again.
+2. The eight tiles show, for whatever is on screen: jobs, Black & White pages, color pages, amount to bill, average pages per job, average amount per job, color share of pages, and the first and last job dates.
+3. The list on the left totals each client (billing number and name). Click one to see only its jobs; click **All** to go back.
+4. **Client name…** (above the job list, or double-click a client in the list) gives the selected billing number a name. Names are optional. Once entered, a name shows in this window, under the billing number box in the print prompt, and in the Excel files, and it can be typed in the Find box. Leave the name empty to remove it.
+5. **Today**, **This month**, **Last month** and **All dates** set the period. It opens on this month.
+6. **Totals by month** shows pages and amounts per month.
+7. **Monthly report** is the month-end list of every client and their total (see below).
+8. **Export to Excel** opens the export options (see below).
+9. **Edit** and **Delete** fix a mistake in one record. **Settings** opens Settings.
+
+## Monthly report
+
+For billing at the end of each month. Open the Print Log and choose the **Monthly report** tab, or right-click the PrintBill icon near the clock and choose **Monthly Report…**.
+
+1. Pick the **Month**. The list holds every month that has jobs; it opens on the newest one.
+2. The table shows one line per client: client name, billing number, jobs, Black & White pages, color pages, Black & White amount, color amount and the total to bill, with a **Total** line at the end. The tiles at the top show the whole month while this tab is open.
+3. Double-click a client's line to see that client's jobs for the month.
+4. **Export this report to Excel…** saves `PrintBill monthly report YYYY-MM.xlsx` with two sheets:
+   - **Monthly report:** the totals for the month, the client table with its Total line, and a chart of the amount to bill by client. It prints upright on one page width.
+   - **Jobs:** every job in the month, by billing number and date, with filter and sort arrows.
+
+The period buttons and the Find box at the top do not change the Monthly report; it always covers the whole month for all clients.
 
 ## Export to Excel
 
@@ -57,7 +72,7 @@ Press **Export to Excel** in the Print Log. The options start from whatever the 
 1. **Dates:** a from and to date, or **This month**, **Last month**, **All dates**.
 2. **Billing numbers:** all of them, or only the ones you tick.
 3. **Printed in:** Black & White and Color, Black & White only, or Color only.
-4. **User** and **Text contains** (billing number, document or user).
+4. **User** and **Text contains** (billing number, client name, document or user).
 5. **Sort by** and **Then by:** date, billing number, document, pages, type, price per page, total or user, ascending or descending. Billing numbers sort as numbers where they are numbers (200 before 1001).
 6. **Also include:** a summary sheet with charts and key numbers, a sheet of totals by billing number, and a sheet of totals by month.
 
@@ -67,6 +82,7 @@ The workbook has:
 
 - **Summary** (first sheet): key numbers (jobs, pages, color share, amount to bill, averages, top billing number, busiest month) and four Excel charts: amount by billing number, Black & White vs Color pages, amount by month, and pages by month. The small tables the charts are drawn from are underneath. It prints landscape on one page width.
 - **Jobs**, with Excel's own filter and sort arrows on the header row.
+- A **Client** column on the Jobs and totals sheets when any of the exported billing numbers has a client name.
 - The totals sheets you chose.
 - **Export details**, recording the choices made.
 
@@ -90,7 +106,7 @@ To start it again, use the **PrintBill Log** icon. It also starts at the next si
 | Installed program | `%LOCALAPPDATA%\Programs\PrintBill` |
 | Desktop icon | `PrintBill Log` on the user's desktop (also **Add desktop icon** in Settings) |
 
-Each Windows user on each PC has their own database. Use **Export to Excel** to combine PCs.
+Each Windows user on each PC has their own database, and client names are part of it, so a name entered on one PC is not known on another. Use **Export to Excel** to combine PCs.
 
 ## Things to know
 
