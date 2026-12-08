@@ -1,4 +1,4 @@
-# PrintBill v1.3.2
+# PrintBill v1.4.0
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -89,14 +89,18 @@ Each Windows user on each PC has their own database. Use **Export to Excel** to 
 
 ## Things to know
 
-- **Page counts** are read from the print data for PCL 6, PCL 5, PostScript and Epson (ESC/P-R) drivers. For other printer languages PrintBill uses the count Windows reports. Either way the number can be corrected in the prompt. Pages are printed sides. A job of 250 pages or more asks "is that right?" before it prints.
+- **Page counts** come from two places, and the prompt says which was used:
+  - *Counted from the print data* for drivers that send PCL 6, PCL 5, PostScript or Epson ESC/P-R. That covers Epson inkjets, and Xerox and Canon printers when their PCL 6 or PostScript driver is used.
+  - *Reported by Windows* for every other driver, including Canon's UFR II drivers, whose data format is not published. For this to be right, the Billing Printer must be set to **Start printing after last page is spooled** (Printer properties > Advanced). **Create Billing Printer** sets it; Settings warns if it is off.
+  - When both are available and disagree, the prompt shows both numbers.
+  - The number can always be corrected in the prompt. Pages are printed sides. A job of 250 pages or more asks "is that right?" before it prints.
 - **Color or Black & White** is chosen by the person printing. PrintBill pre-selects it when the job says how it was sent.
 - **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
 - **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.
 - **One PrintBill per PC.** If two people are signed in at once, the first one's PrintBill receives every job.
 - **Billing Printer shows Offline:** open its port in Printer properties > Ports > Configure Port and clear **SNMP Status Enabled**.
 - **Printer options missing** (trays, finisher): set them under Printer properties > Device Settings on Billing Printer. It cannot query the printer for them itself.
-- **Tuning page counts:** tick **Keep a copy of the most recent job's data** in Settings, print one job, and send `last-job-sample.prn` from the data folder.
+- **Checking a page count:** after any job, `last-job-info.txt` in the data folder says what kind of print data it was, what was counted, and what Windows reported. It holds the document's name but none of its content. To add exact counting for another printer language, also tick **Keep a copy of the most recent job's data** in Settings, print one job, and send `last-job-sample.prn`.
 
 ## Repository layout
 

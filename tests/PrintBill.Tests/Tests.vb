@@ -39,6 +39,7 @@ Public Module Tests
         Run("hold and release", AddressOf TestHoldAndRelease)
         Run("hold queue restart", AddressOf TestHoldQueueRestart)
         Run("listener edge cases", AddressOf TestListenerEdges)
+        Run("windows page count", AddressOf TestWindowsCount)
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
 
@@ -909,5 +910,56 @@ Public Module Tests
         a = JobAnalyzer.Analyze(WriteTemp("pcl5-plain.prn", Ascii(e & "E" & e & "&l0O" & "one" & ChrW(12) & "two" & ChrW(12) & e & "E")))
         CheckEq(a.Language, "PCL 5", "plain PCL 5 still recognised")
         CheckEq(a.Pages, 2, "plain PCL 5 still counted")
+    End Sub
+    ' ------------------------------------------- Windows page count while receiving
+
+    Private Sub TestWindowsCount()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold4"))
+        Dim got As HeldJob = Nothing
+        Dim gate As New AutoResetEvent(False)
+        Dim calls As Integer = 0
+        Using listener As New PortListener(0, queue)
+            listener.ProbeIntervalMs = 40
+            ' Windows' count climbs while the job is still being prepared (1, then 3), and once the
+            ' job has gone the queue shows the NEXT job (50 pages), which must not be mixed in.
+            listener.Probe = Function()
+                                 Dim n As Integer = Interlocked.Increment(calls)
+                                 If n = 1 Then Return New WindowsJobInfo() With {.JobId = 7, .Document = "Brief.docx", .Owner = "pat", .Pages = 1, .Copies = 2}
+                                 If n <= 3 Then Return New WindowsJobInfo() With {.JobId = 7, .Document = "Brief.docx", .Owner = "pat", .Pages = 3, .Copies = 2, .Color = False}
+                                 Return New WindowsJobInfo() With {.JobId = 8, .Document = "Someone else's job", .Owner = "sam", .Pages = 50, .Copies = 1, .Color = True}
+                             End Function
+            AddHandler listener.JobReceived, Sub(j)
+                                                 got = j
+                                                 gate.Set()
+                                             End Sub
+            listener.Start()
+            Using c As New TcpClient()
+                c.Connect(IPAddress.Loopback, listener.ActualPort)
+                Dim ns As NetworkStream = c.GetStream()
+                For i As Integer = 1 To 3
+                    Dim chunk() As Byte = Ascii("data in a language PrintBill cannot read " & i.ToString())
+                    ns.Write(chunk, 0, chunk.Length)
+                    ns.Flush()
+                    Thread.Sleep(120)
+                Next
+            End Using
+            Check(gate.WaitOne(15000), "job announced")
+        End Using
+        Check(calls >= 3, "Windows was asked more than once while the job arrived (" & calls.ToString() & " times)")
+        If got IsNot Nothing Then
+            CheckEq(got.WindowsPages, 3, "the later, higher Windows count is kept, and the next job's count is ignored")
+            CheckEq(got.WindowsCopies, 2, "copies kept from the same job")
+            CheckEq(got.Document, "Brief.docx", "document name is this job's, not the next one's")
+            CheckEq(got.SuggestedPages, 6, "prompt suggests Windows pages x copies")
+            CheckEq(got.PageSource, "reported by Windows", "prompt says the count came from Windows")
+            Check(got.WindowsColor.HasValue AndAlso Not got.WindowsColor.Value, "color setting taken from this job")
+        End If
+
+        ' When the data could be read and Windows disagrees, the prompt shows both numbers.
+        Dim both As New HeldJob() With {.WindowsPages = 4, .WindowsCopies = 1, .Analysis = New JobAnalysis() With {.Language = "PCL 6", .Pages = 2}}
+        CheckEq(both.SuggestedPages, 2, "the count from the data is used")
+        CheckEq(both.PageSource, "counted from the print data (PCL 6); Windows reported 4", "both numbers shown when they differ")
+        Dim same As New HeldJob() With {.WindowsPages = 2, .WindowsCopies = 1, .Analysis = New JobAnalysis() With {.Language = "PCL 6", .Pages = 2}}
+        CheckEq(same.PageSource, "counted from the print data (PCL 6)", "only one number shown when they agree")
     End Sub
 End Module

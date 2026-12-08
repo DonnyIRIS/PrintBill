@@ -67,6 +67,8 @@ End Class
 
 ''' <summary>What Windows reports about the job sitting in the Billing Printer queue.</summary>
 Public Class WindowsJobInfo
+    ''' <summary>The Windows job number, so readings of two different jobs are never mixed. 0 = not known.</summary>
+    Public Property JobId As Integer
     Public Property Document As String = ""
     Public Property Owner As String = ""
     Public Property Pages As Integer
@@ -127,7 +129,12 @@ Public Class HeldJob
     ''' <summary>Where the suggested page count came from, for the prompt.</summary>
     Public ReadOnly Property PageSource As String
         Get
-            If Analysis IsNot Nothing AndAlso Analysis.BilledPages > 0 Then Return "counted from the print data (" & Analysis.Language & ")"
+            If Analysis IsNot Nothing AndAlso Analysis.BilledPages > 0 Then
+                Dim text As String = "counted from the print data (" & Analysis.Language & ")"
+                Dim windowsTotal As Long = CLng(WindowsPages) * CLng(Math.Max(1, WindowsCopies))
+                If WindowsPages > 0 AndAlso windowsTotal <> Analysis.BilledPages Then text &= "; Windows reported " & windowsTotal.ToString()
+                Return text
+            End If
             If WindowsPages > 0 Then Return "reported by Windows"
             Return "not detected - please enter"
         End Get

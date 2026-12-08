@@ -37,6 +37,16 @@ Public NotInheritable Class AppPaths
             Return Path.Combine(DataDir, "last-job-sample.prn")
         End Get
     End Property
+
+    ''' <summary>
+    ''' A short text note about the most recent job: what kind of print data it was and where the
+    ''' page count came from. Contains the document name but none of the document itself.
+    ''' </summary>
+    Public Shared ReadOnly Property LastJobInfoPath As String
+        Get
+            Return Path.Combine(DataDir, "last-job-info.txt")
+        End Get
+    End Property
 End Class
 
 ''' <summary>Per-user install: no administrator rights needed.</summary>

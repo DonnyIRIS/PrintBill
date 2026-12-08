@@ -14,6 +14,7 @@ Public NotInheritable Class Spooler
     End Sub
 
     Private Const JOB_STATUS_PRINTING As Integer = &H10
+    Private Const PRINTER_ATTRIBUTE_QUEUED As Integer = &H1
     Private Const DM_COPIES As Integer = &H100
     Private Const DM_COLOR As Integer = &H800
     Private Const DMCOLOR_COLOR As Short = 2
@@ -127,6 +128,11 @@ Public NotInheritable Class Spooler
         Public Property Name As String = ""
         Public Property Driver As String = ""
         Public Property Port As String = ""
+        ''' <summary>
+        ''' True when the printer is set to "Start printing after last page is spooled".
+        ''' Windows only knows a job's full page count once spooling has finished.
+        ''' </summary>
+        Public Property SpoolsWholeJobFirst As Boolean
     End Class
 
     ''' <summary>Names of the printers installed for this user. Empty if Windows cannot list them.</summary>
@@ -158,7 +164,8 @@ Public NotInheritable Class Spooler
             Return New PrinterDetails() With {
                 .Name = printerName,
                 .Driver = PtrText(info.pDriverName),
-                .Port = PtrText(info.pPortName)}
+                .Port = PtrText(info.pPortName),
+                .SpoolsWholeJobFirst = (info.Attributes And PRINTER_ATTRIBUTE_QUEUED) <> 0}
         Catch
             Return Nothing
         Finally
@@ -200,6 +207,7 @@ Public NotInheritable Class Spooler
             If Not found Then Return Nothing
 
             Dim info As New WindowsJobInfo() With {
+                .JobId = chosen.JobId,
                 .Document = PtrText(chosen.pDocument),
                 .Owner = PtrText(chosen.pUserName),
                 .Pages = Math.Max(0, chosen.TotalPages)}

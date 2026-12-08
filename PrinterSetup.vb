@@ -34,6 +34,9 @@ Public NotInheritable Class PrinterSetup
         sb.AppendLine("} else {")
         sb.AppendLine("    Add-Printer -Name '" & Quote(queueName) & "' -DriverName '" & Quote(driverName) & "' -PortName $portName")
         sb.AppendLine("}")
+        sb.AppendLine("# Send each job only after it has fully spooled (Advanced > 'Start printing after last page is spooled'),")
+        sb.AppendLine("# so Windows knows the whole page count before PrintBill receives the job.")
+        sb.AppendLine("try { Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -eq '" & Quote(queueName) & "' } | Set-CimInstance -Property @{ Queued = $true } } catch { }")
         Return sb.ToString()
     End Function
 
@@ -87,6 +90,12 @@ Public NotInheritable Class PrinterSetup
             File.Delete(resultPath)
             If text = "OK" Then
                 message = """" & queueName & """ is ready. It uses the driver """ & driverName & """ and sends to PrintBill on port " & listenPort.ToString() & "."
+                Dim details As Spooler.PrinterDetails = Spooler.GetDetails(queueName)
+                If details IsNot Nothing AndAlso Not details.SpoolsWholeJobFirst Then
+                    message &= Environment.NewLine & Environment.NewLine &
+                        "One setting could not be changed automatically. In Windows, open this printer's Printer properties > Advanced and choose " &
+                        """Start printing after last page is spooled"". Without it, page counts taken from Windows can come out low."
+                End If
                 Return True
             End If
             message = If(text.StartsWith("ERROR: ", StringComparison.Ordinal), text.Substring(7), text)

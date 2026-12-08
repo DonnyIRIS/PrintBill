@@ -109,8 +109,13 @@ Public Class SettingsForm
         _txtQueue.Width = 230
         _txtQueue.MaxLength = 200
         _txtQueue.Text = settings.BillingQueueName
+        ' Is the entry there, and does it wait for a whole job before sending it?
+        Dim queueDetails As Spooler.PrinterDetails = Spooler.GetDetails(settings.BillingQueueName)
+        Dim queueStatus As Label = Ui.MakeLabel(If(queueDetails Is Nothing, "not created on this PC yet", "created on this PC"))
+        queueStatus.ForeColor = SystemColors.GrayText
+        queueStatus.Margin = New Padding(8, 6, 3, 3)
         t2.Controls.Add(Ui.MakeLabel("Name:"), 0, 0)
-        t2.Controls.Add(_txtQueue, 1, 0)
+        t2.Controls.Add(Ui.MakeFlow(_txtQueue, queueStatus), 1, 0)
 
         ConfigurePort(_numListenPort, settings.ListenPort)
         _lblListenStatus.AutoSize = True
@@ -131,6 +136,14 @@ Public Class SettingsForm
         setupButtons.Margin = New Padding(0, 4, 0, 0)
         t2.Controls.Add(setupButtons, 1, 3)
         root.Controls.Add(t2)
+
+        If queueDetails IsNot Nothing AndAlso Not queueDetails.SpoolsWholeJobFirst Then
+            Dim spoolWarning As Label = Ui.MakeHint("This printer starts sending a job before Windows has finished preparing it, so page counts taken from Windows can come out low. " &
+                                                   "Press Create Billing Printer again, or in its Printer properties > Advanced choose ""Start printing after last page is spooled"".", WrapWidth)
+            spoolWarning.ForeColor = Color.Firebrick
+            spoolWarning.Margin = New Padding(17, 4, 3, 4)
+            root.Controls.Add(spoolWarning)
+        End If
 
         Dim hint2 As Label = Ui.MakeHint("Creating the entry is a one-time step on each PC and needs an administrator. It adds a printer that uses the real " &
                                         "printer's driver but hands its output to PrintBill, which holds it until a billing number is entered.", WrapWidth)

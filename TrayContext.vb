@@ -140,7 +140,36 @@ Public Class TrayContext
         Return "not listening"
     End Function
 
+    ''' <summary>Writes last-job-info.txt: what the job looked like and where its page count came from.</summary>
+    Private Shared Sub WriteJobInfo(job As HeldJob)
+        Try
+            Dim sb As New System.Text.StringBuilder()
+            sb.AppendLine("PrintBill " & Ui.VersionText & " - most recent job")
+            sb.AppendLine("Received:            " & job.ReceivedAt.ToString("yyyy-MM-dd HH:mm:ss"))
+            sb.AppendLine("Document:            " & job.DisplayName)
+            sb.AppendLine("Size:                " & job.Bytes.ToString("N0") & " bytes")
+            Dim head(31) As Byte
+            Dim n As Integer
+            Using fs As New FileStream(job.DataPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+                n = fs.Read(head, 0, head.Length)
+            End Using
+            sb.AppendLine("Starts with (hex):   " & BitConverter.ToString(head, 0, n).Replace("-", " "))
+            Dim a As JobAnalysis = If(job.Analysis, New JobAnalysis())
+            sb.AppendLine("Print language:      " & a.Language)
+            sb.AppendLine("Pages in the data:   " & If(a.Pages > 0, a.Pages.ToString() & " (copies in job header: " & a.Copies.ToString() & ")", "could not be read"))
+            sb.AppendLine("Color mode in data:  " & If(a.ColorHint.HasValue, If(a.ColorHint.Value, "color", "black and white"), "not stated"))
+            sb.AppendLine("Windows reported:    " & If(job.WindowsPages > 0, job.WindowsPages.ToString() & " pages", "no page count") &
+                          ", copies " & job.WindowsCopies.ToString() &
+                          ", " & If(job.WindowsColor.HasValue, If(job.WindowsColor.Value, "color", "black and white"), "color setting not stated"))
+            sb.AppendLine("Shown in the prompt: " & job.SuggestedPages.ToString() & " - " & job.PageSource)
+            File.WriteAllText(AppPaths.LastJobInfoPath, sb.ToString())
+        Catch
+            ' Diagnostics only.
+        End Try
+    End Sub
+
     Private Sub OnJobReceived(job As HeldJob)
+        WriteJobInfo(job)
         If _settings.KeepSample Then
             Try
                 File.Copy(job.DataPath, AppPaths.SamplePath, True)

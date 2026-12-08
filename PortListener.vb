@@ -2,6 +2,7 @@ Option Strict On
 Option Explicit On
 
 Imports System
+Imports System.Diagnostics
 Imports System.IO
 Imports System.Net
 Imports System.Net.Sockets
@@ -25,6 +26,9 @@ Public NotInheritable Class PortListener
 
     ''' <summary>No data for this long means the connection is dead.</summary>
     Public Property IdleTimeoutMs As Integer = 300000
+
+    ''' <summary>How often Windows is asked about the job while it is arriving.</summary>
+    Public Property ProbeIntervalMs As Integer = 250
 
     Private ReadOnly _port As Integer
     Private ReadOnly _queue As HoldQueue
@@ -122,7 +126,8 @@ Public NotInheritable Class PortListener
         Dim partPath As String = HoldQueue.PartialPath(job)
         Dim total As Long = 0
         Dim complete As Boolean = False
-        Dim probed As Boolean = False
+        Dim probeClock As Stopwatch = Nothing
+        Dim windowsJobId As Integer = 0
 
         client.ReceiveTimeout = IdleTimeoutMs
         Try
@@ -137,10 +142,14 @@ Public NotInheritable Class PortListener
                         End If
                         fs.Write(buffer, 0, n)
                         total += n
-                        If Not probed Then
-                            ' The job is in the Windows queue right now: pick up its name and page count.
-                            probed = True
-                            MergeProbe(job)
+                        ' The job is in the Windows queue while it arrives. Windows' page count can
+                        ' still be climbing at first, so keep asking and keep the highest answer.
+                        If probeClock Is Nothing Then
+                            probeClock = Stopwatch.StartNew()
+                            MergeProbe(job, windowsJobId)
+                        ElseIf probeClock.ElapsedMilliseconds >= ProbeIntervalMs Then
+                            probeClock.Restart()
+                            MergeProbe(job, windowsJobId)
                         End If
                     Loop
                 End Using
@@ -159,7 +168,7 @@ Public NotInheritable Class PortListener
             Return
         End If
 
-        MergeProbe(job)
+        MergeProbe(job, windowsJobId)
         File.Move(partPath, job.DataPath)
         job.Bytes = total
         job.ReceivedAt = DateTime.Now
@@ -169,12 +178,23 @@ Public NotInheritable Class PortListener
         RaiseEvent JobReceived(job)
     End Sub
 
-    Private Sub MergeProbe(job As HeldJob)
+    ''' <summary>
+    ''' Adds what Windows currently says about the job. windowsJobId remembers which Windows job
+    ''' this is, so an answer about the next job in the queue is never mixed in.
+    ''' </summary>
+    Private Sub MergeProbe(job As HeldJob, ByRef windowsJobId As Integer)
         Dim p As Func(Of WindowsJobInfo) = Probe
         If p Is Nothing Then Return
         Try
             Dim info As WindowsJobInfo = p()
             If info Is Nothing Then Return
+            If info.JobId <> 0 Then
+                If windowsJobId = 0 Then
+                    windowsJobId = info.JobId
+                ElseIf info.JobId <> windowsJobId Then
+                    Return
+                End If
+            End If
             If String.IsNullOrWhiteSpace(job.Document) Then job.Document = If(info.Document, "")
             If String.IsNullOrWhiteSpace(job.Owner) Then job.Owner = If(info.Owner, "")
             job.WindowsPages = Math.Max(job.WindowsPages, info.Pages)
