@@ -67,7 +67,7 @@ Public Class TrayContext
                                                          If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.ShowMonthlyReport()
                                                      End Sub)
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
-        menu.Items.Add("Check for &Updates…", Nothing, Sub() UpdateNow())
+        menu.Items.Add("&Update Now", Nothing, Sub() UpdateNow())
         menu.Items.Add(New ToolStripSeparator())
         menu.Items.Add("S&top PrintBill…", Nothing, Sub() ExitRequested())
         AddHandler _menuWaiting.Click, Sub() ShowNextPrompt()
@@ -411,7 +411,7 @@ Public Class TrayContext
     End Sub
 
     ''' <summary>
-    ''' "Check for Updates" from the menu or from Settings: looks now, whatever the automatic setting is,
+    ''' "Update Now" from the menu, or the button in Settings: looks now, whatever the automatic setting is,
     ''' says what it found, and installs a newer version straight away.
     ''' </summary>
     Private Sub UpdateNow()

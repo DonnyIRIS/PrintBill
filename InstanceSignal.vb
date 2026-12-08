@@ -65,7 +65,11 @@ Public NotInheritable Class InstanceSignal
             Dim security As New PipeSecurity()
             security.AddAccessRule(New PipeAccessRule(WindowsIdentity.GetCurrent().User,
                                                       PipeAccessRights.ReadWrite Or PipeAccessRights.CreateNewInstance, AccessControlType.Allow))
-            Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security)
+            Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security)
+        Catch
+        End Try
+        Try
+            Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous)
         Catch
             Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1)
         End Try
@@ -104,8 +108,14 @@ Public NotInheritable Class InstanceSignal
                 Using server As NamedPipeServerStream = CreateServer()
                     server.WaitForConnection()
                     If _stopping Then Exit Do
+                    ' A caller that connects and then says nothing must not block everybody after it:
+                    ' it gets two seconds, then the pipe is closed and opened again for the next caller.
                     Dim buffer(63) As Byte
-                    Dim n As Integer = server.Read(buffer, 0, buffer.Length)
+                    Dim n As Integer = 0
+                    Dim pending As IAsyncResult = server.BeginRead(buffer, 0, buffer.Length, Nothing, Nothing)
+                    If pending.AsyncWaitHandle.WaitOne(2000) Then
+                        n = server.EndRead(pending)
+                    End If
                     Dim command As String = Encoding.ASCII.GetString(buffer, 0, Math.Max(0, n)).Trim()
                     If command.Length > 0 Then _onCommand(command)
                 End Using
@@ -119,10 +129,11 @@ Public NotInheritable Class InstanceSignal
     ''' <summary>
     ''' Sends a command to the running copy. Returns False when no copy is running (or it did not answer in time).
     ''' </summary>
-    Public Shared Function Send(command As String) As Boolean
+    ''' <param name="patienceMs">How long to wait for the running copy to become free to listen.</param>
+    Public Shared Function Send(command As String, Optional patienceMs As Integer = 400) As Boolean
         Try
             Using client As New NamedPipeClientStream(".", PipeName, PipeDirection.Out)
-                client.Connect(400)
+                client.Connect(patienceMs)
                 Try
                     ' Let the running copy bring its window to the front.
                     AllowSetForegroundWindow(-1)

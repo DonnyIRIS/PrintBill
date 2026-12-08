@@ -64,7 +64,7 @@ Public Module Program
 
         ' /stop: tell the running copy to shut down, and never start a new one.
         If args.Any(Function(a) String.Equals(a, "/stop", StringComparison.OrdinalIgnoreCase)) Then
-            InstanceSignal.Send(InstanceSignal.CommandStop)
+            InstanceSignal.Send(InstanceSignal.CommandStop, 5000)
             Return
         End If
 
@@ -84,8 +84,9 @@ Public Module Program
             Loop
         End If
         Using instanceLock
+            ' Another copy holds the lock but did not answer at once: it may be busy or still starting, so ask once more, patiently.
+            If Not createdNew AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog), 3000) Then Return
             If Not createdNew Then
-                ' Another copy holds the lock but did not answer (it is probably still starting up).
                 MessageBox.Show("PrintBill is already running. Look for its icon near the clock (it may be under the ^ arrow).",
                                 "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return

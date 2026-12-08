@@ -92,6 +92,20 @@ Start-Sleep -Seconds 4
 $copies = RunningCopies
 Expect ($copies.Count -eq 1 -and $copies[0].Path -eq $installed) "exactly one copy is running afterwards"
 
+Step "1d. A caller that connects to PrintBill and says nothing must not stop it from hearing others"
+$pipeName = "PrintBill.$env:USERNAME.$((Get-Process -Id $PID).SessionId)"
+$silent = New-Object System.IO.Pipes.NamedPipeClientStream('.', $pipeName, [System.IO.Pipes.PipeDirection]::Out)
+$silent.Connect(3000)
+Expect ($silent.IsConnected) "a silent caller is connected to $pipeName"
+$stopwatch = [Diagnostics.Stopwatch]::StartNew()
+$code = Run $installed @('/stop') 30
+do { Start-Sleep -Milliseconds 500 } until ((RunningCopies).Count -eq 0 -or $stopwatch.Elapsed.TotalSeconds -gt 20)
+$silent.Dispose()
+Expect ((RunningCopies).Count -eq 0) "/stop still got through and PrintBill closed ($([int]$stopwatch.Elapsed.TotalSeconds) s)"
+Start-Process -FilePath $installed -ArgumentList '/startup'
+Start-Sleep -Seconds 4
+Expect ((RunningCopies).Count -eq 1) "PrintBill is running again for the next checks"
+
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }
 
 # ---------------------------------------------------------------- 2. the install script against the real repository

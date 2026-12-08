@@ -171,7 +171,7 @@ If any check fails, nothing changes and Settings shows the reason next to **Chec
 **Things to know**
 
 - Only the installed copy (after **Install for this user**) updates itself. A copy run from a build folder does not.
-- To update by hand at any time, right-click the PrintBill icon near the clock and choose **Check for Updates…**. It says whether this is the newest version and, when it is not, downloads and installs the new one straight away. **Check for updates now** in Settings does the same after asking. This works even when automatic updates are switched off.
+- To update by hand at any time, right-click the PrintBill icon near the clock and choose **Update Now**. It says whether this is the newest version and, when it is not, downloads and installs the new one straight away. **Check for updates now** in Settings does the same after asking. This works even when automatic updates are switched off.
 - A print job that is arriving, waiting or being answered is never interrupted: the new version is installed as soon as that job is finished.
 - Untick **Install new versions automatically** to stop updates on a PC.
 - The swap takes a few seconds. Jobs sent in that moment wait in the Windows print queue and go through when the new version is up.

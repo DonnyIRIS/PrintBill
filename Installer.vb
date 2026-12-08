@@ -332,7 +332,9 @@ Public NotInheritable Class Installer
         Do
             If InstanceSignal.Send(InstanceSignal.CommandStop) Then asked = True
             If Not InstanceSignal.IsLockHeld() AndAlso InstalledCopiesRunning().Count = 0 Then Exit Do
-            If waited.ElapsedMilliseconds > 20000 Then Exit Do
+            ' A copy that heard the request gets time to finish what it is doing; one that never answers
+            ' only long enough to have finished starting up.
+            If waited.ElapsedMilliseconds > If(asked, 20000, 6000) Then Exit Do
             Threading.Thread.Sleep(400)
         Loop
         If asked Then log.Add("Stopped the copy of PrintBill that was running.")
