@@ -18,6 +18,7 @@ Public Class LogForm
     Private ReadOnly _store As Store
     Private ReadOnly _getSettings As Func(Of AppSettings)
     Private ReadOnly _openSettings As Action
+    Private ReadOnly _stopProgram As Action
 
     ' Filters
     Private ReadOnly _txtSearch As New TextBox()
@@ -46,6 +47,7 @@ Public Class LogForm
     ' Bottom bar
     Private ReadOnly _lblScope As New Label()
     Private ReadOnly _btnSettings As Button = Ui.MakeButton("Settings…")
+    Private ReadOnly _btnStop As Button = Ui.MakeButton("Stop PrintBill…")
     Private ReadOnly _btnEdit As Button = Ui.MakeButton("Edit…")
     Private ReadOnly _btnDelete As Button = Ui.MakeButton("Delete…")
     Private ReadOnly _btnExport As Button = Ui.MakeButton("Export to Excel…")
@@ -63,10 +65,11 @@ Public Class LogForm
 
     Private Const JobsPriceColumn As Integer = 5
 
-    Public Sub New(store As Store, getSettings As Func(Of AppSettings), openSettings As Action)
+    Public Sub New(store As Store, getSettings As Func(Of AppSettings), openSettings As Action, stopProgram As Action)
         _store = store
         _getSettings = getSettings
         _openSettings = openSettings
+        _stopProgram = stopProgram
 
         SuspendLayout()
         Ui.Prepare(Me)
@@ -161,14 +164,15 @@ Public Class LogForm
         _lblScope.TextAlign = ContentAlignment.MiddleLeft
         _lblScope.ForeColor = SystemColors.GrayText
         _lblScope.UseMnemonic = False
-        _btnSettings.Margin = New Padding(3, 3, 12, 3)
+        _btnStop.Margin = New Padding(3, 3, 12, 3)
+        _btnStop.Visible = stopProgram IsNot Nothing
         Dim bottom As New TableLayoutPanel() With {
             .Dock = DockStyle.Fill, .ColumnCount = 3, .RowCount = 1, .AutoSize = True,
             .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Padding = New Padding(8, 2, 8, 8)}
         bottom.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         bottom.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
         bottom.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-        bottom.Controls.Add(_btnSettings, 0, 0)
+        bottom.Controls.Add(Ui.MakeFlow(_btnSettings, _btnStop), 0, 0)
         bottom.Controls.Add(_lblScope, 1, 0)
         bottom.Controls.Add(Ui.MakeFlow(_btnEdit, _btnDelete, _btnExport, _btnClose), 2, 0)
         root.Controls.Add(bottom, 0, 3)
@@ -204,6 +208,9 @@ Public Class LogForm
         AddHandler _btnSettings.Click, Sub()
                                            If _openSettings IsNot Nothing Then _openSettings()
                                        End Sub
+        AddHandler _btnStop.Click, Sub()
+                                       If _stopProgram IsNot Nothing Then _stopProgram()
+                                   End Sub
         AddHandler _btnEdit.Click, Sub() EditSelected()
         AddHandler _btnDelete.Click, Sub() DeleteSelected()
         AddHandler _btnExport.Click, Sub() Export()

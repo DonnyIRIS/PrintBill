@@ -29,6 +29,8 @@ Public Class TrayContext
     Private _exiting As Boolean
     Private _logForm As LogForm
     Private _settingsOpen As Boolean
+    Private _currentPrompt As PromptForm
+    Private _currentSettings As SettingsForm
 
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
     Public Sub New(openLog As Boolean)
@@ -47,7 +49,7 @@ Public Class TrayContext
         menu.Items.Add("Print &Log…", Nothing, Sub() ShowLog())
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
         menu.Items.Add(New ToolStripSeparator())
-        menu.Items.Add("E&xit PrintBill", Nothing, Sub() ExitRequested())
+        menu.Items.Add("S&top PrintBill…", Nothing, Sub() ExitRequested())
         AddHandler _menuWaiting.Click, Sub() ShowNextPrompt()
 
         _tray.Icon = Ui.AppIcon()
@@ -60,6 +62,8 @@ Public Class TrayContext
         ' A later launch (desktop icon, Start Menu) asks this copy to open the Print Log.
         _signal = New InstanceSignal(Sub(command)
                                          If command = InstanceSignal.CommandShowLog Then Post(Sub() ShowLog())
+                                         ' PrintBill.exe /stop: shut down without asking (held jobs stay held).
+                                         If command = InstanceSignal.CommandStop Then Post(Sub() ExitNow())
                                      End Sub)
 
         ' Jobs left from an earlier run are asked about again.
@@ -168,7 +172,9 @@ Public Class TrayContext
                 End Try
 
                 Using prompt As New PromptForm(job, _settings, recent, _waiting.Count - 1, AddressOf Release)
+                    _currentPrompt = prompt
                     Dim result As DialogResult = prompt.ShowDialog()
+                    _currentPrompt = Nothing
                     If result = DialogResult.OK Then
                         LogJob(job, prompt.BillingNumber, prompt.Pages, prompt.IsColor)
                         _hold.Remove(job)
@@ -188,10 +194,16 @@ Public Class TrayContext
             ' Whatever happened, do not loop on the same job in this session.
             If _waiting.Count > 0 Then _waiting.Dequeue()
             _prompting = False
+            _currentPrompt = Nothing
         End Try
 
+        If _exiting Then
+            ' A stop was requested while this prompt was open: finish shutting down now.
+            ExitNow()
+            Return
+        End If
         UpdateTray()
-        If Not _exiting Then Post(Sub() ShowNextPrompt())
+        Post(Sub() ShowNextPrompt())
     End Sub
 
     ''' <summary>Sends a held job to the real printer. Runs on a background thread; throws on failure.</summary>
@@ -233,7 +245,7 @@ Public Class TrayContext
 
     Private Sub ShowLog()
         If _logForm Is Nothing OrElse _logForm.IsDisposed Then
-            _logForm = New LogForm(_store, Function() _settings, Sub() ShowSettings())
+            _logForm = New LogForm(_store, Function() _settings, Sub() ShowSettings(), Sub() ExitRequested())
             _logForm.Show()
         Else
             If _logForm.WindowState = FormWindowState.Minimized Then _logForm.WindowState = FormWindowState.Normal
@@ -250,7 +262,13 @@ Public Class TrayContext
         _settingsOpen = True
         Try
             Using f As New SettingsForm(_settings, ListenerStatus())
+                _currentSettings = f
                 Dim result As DialogResult = f.ShowDialog()
+                _currentSettings = Nothing
+                If _exiting Then
+                    ExitNow()
+                    Return
+                End If
                 If f.UninstallRequested Then
                     Installer.Uninstall()
                     ExitNow()
@@ -271,8 +289,9 @@ Public Class TrayContext
             End Using
         Finally
             _settingsOpen = False
+            _currentSettings = Nothing
         End Try
-        If _waiting.Count > 0 Then Post(Sub() ShowNextPrompt())
+        If Not _exiting AndAlso _waiting.Count > 0 Then Post(Sub() ShowNextPrompt())
     End Sub
 
     Private Sub UpdateTray()
@@ -305,20 +324,46 @@ Public Class TrayContext
             Ui.Info(Nothing, "Answer or cancel the print job that is waiting for a billing number first.")
             Return
         End If
-        Dim message As String = "Close PrintBill?" & Environment.NewLine & Environment.NewLine &
-            "While it is closed, anything sent to """ & _settings.BillingQueueName & """ waits in the Windows print queue and prints only after PrintBill is started again."
+        Dim message As String = "Stop PrintBill?" & Environment.NewLine & Environment.NewLine &
+            "While it is stopped, anything sent to """ & _settings.BillingQueueName & """ waits in the Windows print queue and prints only after PrintBill is started again."
         If _waiting.Count > 0 Then
             message &= Environment.NewLine & Environment.NewLine & _waiting.Count.ToString() &
                 If(_waiting.Count = 1, " held job", " held jobs") & " will be asked about again next time."
         End If
+        message &= Environment.NewLine & Environment.NewLine & "To start it again, use the PrintBill Log icon. It also starts at the next sign-in if that is turned on in Settings."
         If Not Ui.Confirm(Nothing, message) Then Return
         ExitNow()
     End Sub
 
+    ''' <summary>
+    ''' Stops PrintBill. Open windows are closed first; a prompt that is closed this way leaves
+    ''' its job held for next time. If a job is being sent to the printer right now, the stop
+    ''' completes as soon as that send finishes.
+    ''' </summary>
     Private Sub ExitNow()
         _exiting = True
         _retryTimer.Stop()
         StopListener()
+        If _signal IsNot Nothing Then
+            ' Stop answering later launches, so a restart does not talk to this closing copy.
+            _signal.Dispose()
+            _signal = Nothing
+        End If
+
+        ' Windows shown as dialogs have to return before the program can end; each one
+        ' calls ExitNow again on its way out.
+        Dim prompt As PromptForm = _currentPrompt
+        If prompt IsNot Nothing Then
+            prompt.CloseForShutdown()
+            Return
+        End If
+        Dim settingsWindow As SettingsForm = _currentSettings
+        If settingsWindow IsNot Nothing Then
+            settingsWindow.Close()
+            Return
+        End If
+
+        If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.Close()
         _tray.Visible = False
         ExitThread()
     End Sub

@@ -32,6 +32,8 @@ Public Class PromptForm
     Private _busy As Boolean
     Private _printed As Boolean
     Private _discarded As Boolean
+    Private _shuttingDown As Boolean
+    Private _closeWhenIdle As Boolean
     Private ReadOnly _progressClock As Stopwatch = Stopwatch.StartNew()
 
     ''' <summary>What the user entered (valid after ShowDialog returns OK).</summary>
@@ -294,15 +296,36 @@ Public Class PromptForm
             Close()
         Else
             SetBusy(False)
+            If _closeWhenIdle Then
+                ' PrintBill was asked to stop while this was sending; the job stays held.
+                CloseForShutdown()
+                Return
+            End If
             _btnPrint.Text = "Try again"
             ShowProblem(problem & " The document is still being held - nothing has been logged. Press Try again when the printer is ready.")
         End If
     End Sub
 
+    ''' <summary>
+    ''' Closes the prompt because PrintBill is stopping. The job is neither printed nor discarded;
+    ''' it stays held. Returns False if a send to the printer is under way (the prompt then closes
+    ''' by itself when the send finishes).
+    ''' </summary>
+    Public Function CloseForShutdown() As Boolean
+        If _busy Then
+            _closeWhenIdle = True
+            Return False
+        End If
+        _shuttingDown = True
+        DialogResult = DialogResult.Cancel
+        Close()
+        Return True
+    End Function
+
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
         If _busy Then
             e.Cancel = True
-        ElseIf Not _printed AndAlso e.CloseReason = CloseReason.UserClosing Then
+        ElseIf Not _printed AndAlso Not _shuttingDown AndAlso e.CloseReason = CloseReason.UserClosing Then
             If Not Ui.Confirm(Me, "Cancel this print?" & Environment.NewLine & Environment.NewLine &
                               "The document will not be printed and nothing will be logged.") Then
                 e.Cancel = True

@@ -11,6 +11,7 @@ Imports System.Windows.Forms
 ''' PrintBill entry point. One copy per signed-in user; it lives in the notification area.
 '''   PrintBill.exe            starts PrintBill (if needed) and opens the Print Log
 '''   PrintBill.exe /startup   starts quietly at sign-in, tray icon only
+'''   PrintBill.exe /stop      stops the copy that is running (for scripts and administrators)
 ''' </summary>
 Public Module Program
 
@@ -29,6 +30,12 @@ Public Module Program
         Application.SetCompatibleTextRenderingDefault(False)
 
         Dim quietStart As Boolean = args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
+
+        ' /stop: tell the running copy to shut down, and never start a new one.
+        If args.Any(Function(a) String.Equals(a, "/stop", StringComparison.OrdinalIgnoreCase)) Then
+            InstanceSignal.Send(InstanceSignal.CommandStop)
+            Return
+        End If
 
         ' Already running? Hand over to that copy: it opens the Print Log.
         If InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return

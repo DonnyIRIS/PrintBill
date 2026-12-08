@@ -1,4 +1,4 @@
-# PrintBill v1.2.0
+# PrintBill v1.3.0
 
 Holds every job sent to one printer until a billing number is entered, then prints it and logs the pages and cost so clients can be billed.
 
@@ -64,6 +64,17 @@ Press **Export to Excel** in the Print Log. The options start from whatever the 
 The line at the bottom shows how many jobs, pages and dollars will be exported before you press **Export**.
 
 The workbook has a **Jobs** sheet with Excel's own filter and sort arrows on the header row, the totals sheets you chose, and an **Export details** sheet recording the choices made.
+
+## Stopping PrintBill
+
+PrintBill is a program that runs in the background for the signed-in user (it is not a Windows service). To stop it:
+
+1. Press **Stop PrintBill** in the Print Log, or right-click the PrintBill icon near the clock and choose **Stop PrintBill**. It asks first.
+2. From a script or as an administrator in the user's session, run `PrintBill.exe /stop`. This does not ask.
+
+While it is stopped, anything sent to Billing Printer waits in the Windows print queue. Jobs already waiting for a billing number are kept and asked about again next time.
+
+To start it again, use the **PrintBill Log** icon. It also starts at the next sign-in if that is turned on in Settings.
 
 ## Where things are kept
 

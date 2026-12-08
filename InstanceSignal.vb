@@ -17,6 +17,7 @@ Public NotInheritable Class InstanceSignal
     Implements IDisposable
 
     Public Const CommandShowLog As String = "log"
+    Public Const CommandStop As String = "stop"
 
     <DllImport("user32.dll")>
     Private Shared Function AllowSetForegroundWindow(processId As Integer) As Boolean
