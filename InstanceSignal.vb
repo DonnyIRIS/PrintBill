@@ -6,6 +6,8 @@ Imports System.Diagnostics
 Imports System.IO
 Imports System.IO.Pipes
 Imports System.Runtime.InteropServices
+Imports System.Security.AccessControl
+Imports System.Security.Principal
 Imports System.Text
 Imports System.Threading
 
@@ -18,6 +20,56 @@ Public NotInheritable Class InstanceSignal
 
     Public Const CommandShowLog As String = "log"
     Public Const CommandStop As String = "stop"
+
+    Private Const LockName As String = "PrintBill.SingleInstance"
+
+    ''' <summary>
+    ''' Takes the lock that makes PrintBill run once per signed-in user. createdNew is True when this
+    ''' process now owns it, False when another copy does. The lock is opened so that the same person can
+    ''' reach it whether or not the other copy was started "as administrator".
+    ''' Returns Nothing (createdNew False) when another copy holds it and Windows will not let this one look.
+    ''' </summary>
+    Public Shared Function TakeLock(ByRef createdNew As Boolean) As Mutex
+        Try
+            Dim security As New MutexSecurity()
+            security.AddAccessRule(New MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow))
+            Return New Mutex(True, LockName, createdNew, security)
+        Catch ex As UnauthorizedAccessException
+            createdNew = False
+            Return Nothing
+        Catch
+            ' No access rules on this system: the plain lock does the same job.
+        End Try
+        Try
+            Return New Mutex(True, LockName, createdNew)
+        Catch ex As UnauthorizedAccessException
+            createdNew = False
+            Return Nothing
+        End Try
+    End Function
+
+    ''' <summary>True when some other copy of PrintBill holds the lock right now.</summary>
+    Public Shared Function IsLockHeld() As Boolean
+        Dim createdNew As Boolean
+        Dim probe As Mutex = TakeLock(createdNew)
+        If probe Is Nothing Then Return True
+        Using probe
+            If createdNew Then probe.ReleaseMutex()
+        End Using
+        Return Not createdNew
+    End Function
+
+    ''' <summary>The pipe later launches talk to, open to the same person at any privilege level.</summary>
+    Private Shared Function CreateServer() As NamedPipeServerStream
+        Try
+            Dim security As New PipeSecurity()
+            security.AddAccessRule(New PipeAccessRule(WindowsIdentity.GetCurrent().User,
+                                                      PipeAccessRights.ReadWrite Or PipeAccessRights.CreateNewInstance, AccessControlType.Allow))
+            Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security)
+        Catch
+            Return New NamedPipeServerStream(PipeName, PipeDirection.In, 1)
+        End Try
+    End Function
 
     <DllImport("user32.dll")>
     Private Shared Function AllowSetForegroundWindow(processId As Integer) As Boolean
@@ -49,7 +101,7 @@ Public NotInheritable Class InstanceSignal
     Private Sub Listen()
         Do While Not _stopping
             Try
-                Using server As New NamedPipeServerStream(PipeName, PipeDirection.In, 1)
+                Using server As NamedPipeServerStream = CreateServer()
                     server.WaitForConnection()
                     If _stopping Then Exit Do
                     Dim buffer(63) As Byte

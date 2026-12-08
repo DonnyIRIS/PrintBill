@@ -253,11 +253,13 @@ Public NotInheritable Class Installer
             End If
         End If
 
-        ' A copy that is running would keep the old settings and lock the program file.
-        If InstanceSignal.Send(InstanceSignal.CommandStop) Then
-            log.Add("Stopped the copy of PrintBill that was running.")
-            WaitForOtherCopyToClose(15000)
+        If IsElevated() Then
+            log.Add("NOTE: Setup is running as administrator. PrintBill is installed for the account """ & Environment.UserName &
+                    """; if somebody else prints on this PC, run setup again signed in as that person, in a normal window.")
         End If
+
+        ' A copy that is running would keep the old settings and lock the program file.
+        StopRunningCopies(log)
 
         Directory.CreateDirectory(AppPaths.DataDir)
         Dim settings As AppSettings
@@ -274,7 +276,7 @@ Public NotInheritable Class Installer
                 If(settings.UpdateToken.Length > 0, " (access token saved)", " (no access token)"))
 
         Directory.CreateDirectory(InstallDir)
-        If Not IsRunningInstalledCopy Then File.Copy(CurrentExe, InstalledExe, True)
+        If Not IsRunningInstalledCopy Then CopyWithRetry(CurrentExe, InstalledExe)
         SetStartWithWindows(True, InstalledExe)
         log.Add("Installed to " & InstalledExe & "; starts at sign-in.")
         ' The icons are a convenience: a PC where Windows will not create them is still set up.
@@ -309,18 +311,73 @@ Public NotInheritable Class Installer
         Return code
     End Function
 
-    ''' <summary>Waits until no other copy of PrintBill holds the single-instance lock (or the time is up).</summary>
-    Private Shared Sub WaitForOtherCopyToClose(timeoutMs As Integer)
-        Dim waited As Stopwatch = Stopwatch.StartNew()
-        Do While waited.ElapsedMilliseconds < timeoutMs
-            Dim createdNew As Boolean
-            Using probe As New Threading.Mutex(True, "PrintBill.SingleInstance", createdNew)
-                If createdNew Then
-                    probe.ReleaseMutex()
-                    Return
-                End If
+    Private Shared Function IsElevated() As Boolean
+        Try
+            Using identity As Security.Principal.WindowsIdentity = Security.Principal.WindowsIdentity.GetCurrent()
+                Return New Security.Principal.WindowsPrincipal(identity).IsInRole(Security.Principal.WindowsBuiltInRole.Administrator)
             End Using
-            Threading.Thread.Sleep(250)
+        Catch
+            Return False
+        End Try
+    End Function
+
+    ''' <summary>
+    ''' Makes sure no copy of PrintBill is left running from the install folder. A running copy is asked to
+    ''' close, and asked again for a while, because a copy that is only just starting (at sign-in, or right
+    ''' after updating itself) cannot hear the request yet. Whatever still has not closed is ended.
+    ''' </summary>
+    Private Shared Sub StopRunningCopies(log As List(Of String))
+        Dim asked As Boolean = False
+        Dim waited As Stopwatch = Stopwatch.StartNew()
+        Do
+            If InstanceSignal.Send(InstanceSignal.CommandStop) Then asked = True
+            If Not InstanceSignal.IsLockHeld() AndAlso InstalledCopiesRunning().Count = 0 Then Exit Do
+            If waited.ElapsedMilliseconds > 20000 Then Exit Do
+            Threading.Thread.Sleep(400)
         Loop
+        If asked Then log.Add("Stopped the copy of PrintBill that was running.")
+
+        For Each p In InstalledCopiesRunning()
+            Try
+                p.Kill()
+                p.WaitForExit(5000)
+                log.Add("Closed a copy of PrintBill that did not answer.")
+            Catch ex As Exception
+                log.Add("WARNING: A running copy of PrintBill could not be closed: " & ex.Message)
+            End Try
+        Next
+    End Sub
+
+    ''' <summary>Other processes in this Windows session that are running a program file from the install folder.</summary>
+    Private Shared Function InstalledCopiesRunning() As List(Of Process)
+        Dim result As New List(Of Process)()
+        Dim me_ As Process = Process.GetCurrentProcess()
+        Dim folder As String = InstallDir.TrimEnd(Path.DirectorySeparatorChar) & Path.DirectorySeparatorChar
+        ' The second and third names are a version being replaced or tried out by the self-update.
+        For Each name In New String() {"PrintBill", "PrintBill.old", "PrintBill.new"}
+            For Each p In Process.GetProcessesByName(name)
+                Try
+                    If p.Id = me_.Id OrElse p.SessionId <> me_.SessionId Then Continue For
+                    If p.MainModule.FileName.StartsWith(folder, StringComparison.OrdinalIgnoreCase) Then result.Add(p)
+                Catch
+                    ' Gone already, or it belongs to somebody else: not ours to close.
+                End Try
+            Next
+        Next
+        Return result
+    End Function
+
+    ''' <summary>Copies the program file, trying again for a few seconds while Windows is still letting go of the old one.</summary>
+    Private Shared Sub CopyWithRetry(source As String, target As String)
+        For attempt As Integer = 1 To 12
+            Try
+                File.Copy(source, target, True)
+                Return
+            Catch ex As IOException When attempt < 12
+                Threading.Thread.Sleep(500)
+            Catch ex As UnauthorizedAccessException When attempt < 12
+                Threading.Thread.Sleep(500)
+            End Try
+        Next
     End Sub
 End Class

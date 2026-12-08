@@ -73,14 +73,14 @@ Public Module Program
         If Not afterUpdate AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return
 
         Dim createdNew As Boolean
-        Dim instanceLock As New Mutex(True, "PrintBill.SingleInstance", createdNew)
+        Dim instanceLock As Mutex = InstanceSignal.TakeLock(createdNew)
         If afterUpdate Then
             ' Give the previous version up to half a minute to finish closing.
             Dim waited As Stopwatch = Stopwatch.StartNew()
             Do While Not createdNew AndAlso waited.ElapsedMilliseconds < 30000
-                instanceLock.Dispose()
+                If instanceLock IsNot Nothing Then instanceLock.Dispose()
                 Thread.Sleep(300)
-                instanceLock = New Mutex(True, "PrintBill.SingleInstance", createdNew)
+                instanceLock = InstanceSignal.TakeLock(createdNew)
             Loop
         End If
         Using instanceLock

@@ -79,6 +79,19 @@ Start-Sleep -Seconds 4
 $copies = RunningCopies
 Expect ($copies.Count -eq 1 -and $copies[0].Id -ne $firstId) "a fresh copy is running"
 
+Step "1c. /install at the very moment a copy is starting (it cannot hear a request to close yet)"
+& $installed /stop
+Start-Sleep -Seconds 3
+Expect ((RunningCopies).Count -eq 0) "nothing is running before the test"
+Start-Process -FilePath $installed -ArgumentList '/startup'
+$code = Run $Exe @('/install', '/color:0.61')
+Get-Content $log | ForEach-Object { Write-Host "    $_" }
+Expect ($code -eq 0) "setup finished with code 0 although a copy was just starting (got $code)"
+Expect (Select-String -Path $log -SimpleMatch 'Color 0.61' -Quiet) "the price was saved"
+Start-Sleep -Seconds 4
+$copies = RunningCopies
+Expect ($copies.Count -eq 1 -and $copies[0].Path -eq $installed) "exactly one copy is running afterwards"
+
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }
 
 # ---------------------------------------------------------------- 2. the install script against the real repository

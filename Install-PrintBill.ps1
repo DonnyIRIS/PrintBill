@@ -41,6 +41,27 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($PrinterIp -match '[<>]' -or $DriverFrom -match '[<>]' -or $WindowsPrinter -match '[<>]') { throw "Replace the example values in <angle brackets> with this office's real ones." }
+
+# PrintBill installs for whoever runs this. An administrator window opened with another account's password
+# would install it for that account, not for the person at the PC, so that case is stopped here.
+try {
+    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($elevated) {
+        $session = (Get-Process -Id $PID).SessionId
+        $shell = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" | Select-Object -First 1
+        if ($shell) {
+            $signedIn = (Invoke-CimMethod -InputObject $shell -MethodName GetOwner).User
+            if ($signedIn -and $signedIn -ne $env:USERNAME) {
+                throw "This window is running as '$env:USERNAME', but the person signed in to this PC is '$signedIn'. Close it, open a normal PowerShell window (not 'Run as administrator') and run the same line there. Windows will ask for an administrator by itself when it is needed."
+            }
+        }
+        Write-Host "Note: this is an administrator window. A normal PowerShell window is enough; Windows asks for an administrator by itself when it is needed." -ForegroundColor Yellow
+    }
+} catch {
+    # Only the wrong-account case stops setup; failing to find out who is signed in does not.
+    if ($_.Exception.Message -like "This window is running as*") { throw }
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 if ($Repo -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$') { throw "Write the repository as owner/name, for example DonnyIRIS/PrintBill." }
