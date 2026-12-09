@@ -139,6 +139,11 @@ Public Class SettingsForm
         _cboDriverSource.DropDownStyle = ComboBoxStyle.DropDownList
         _cboDriverSource.Width = 330
         FillPrinters(_cboDriverSource, printers, settings.BillingQueueName, settings.TargetPrinter)
+        If _cboDriverSource.SelectedIndex < 0 AndAlso queueDetails IsNot Nothing Then
+            ' The Billing Printer exists already: start on the printer it was made from, so pressing Create again needs no choosing.
+            Dim madeFrom As String = PrinterChoice.SuggestFor(Spooler.ListPrinters(settings.BillingQueueName, False), queueDetails.Driver)
+            If madeFrom.Length > 0 Then _cboDriverSource.SelectedIndex = _cboDriverSource.FindStringExact(madeFrom)
+        End If
         t2.Controls.Add(Ui.MakeLabel("Use the same driver as:"), 0, 2)
         t2.Controls.Add(_cboDriverSource, 1, 2)
 

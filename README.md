@@ -20,7 +20,7 @@ The program is the single file `PrintBill.exe`. It needs Windows 10 or 11 and no
 
 ## Set up a PC in one command
 
-Sign in as the person who prints, open a normal PowerShell window (not "as administrator"), and paste this one line. There is nothing to fill in:
+Sign in as anyone who uses the PC, open a normal PowerShell window (not "as administrator"), and paste this one line. There is nothing to fill in:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1)))
@@ -29,6 +29,14 @@ Sign in as the person who prints, open a normal PowerShell window (not "as admin
 It installs the newest release and starts PrintBill, which opens a small window: **Which printer do client jobs print on?** Pick the office printer from the list and press **Set up**. Windows asks for an administrator once, PrintBill creates the Billing Printer, and the PC is ready. The list leaves out things that are not paper printers (PDF, XPS, OneNote, fax); tick **Show every printer on this PC** if the right one is missing.
 
 PrintBill reaches the chosen printer straight at its network address when Windows knows it, and otherwise through the printer's own Windows entry, which also works for USB, shared and maker-specific connections. In that second case the original printer entry has to stay installed.
+
+**The setup is for the whole PC, not for one person.** The Billing Printer is shared by everyone who signs in to the PC, so PrintBill is too:
+
+- The administrator step also puts a copy in `C:\Program Files\PrintBill` that Windows starts at every sign-in. For a person who has no PrintBill yet it installs and starts it; for everyone else it does nothing. Nobody has to run anything when a new person starts using the PC.
+- The printer, the prices, and the Billing Printer's name and port are kept once for the PC, in `C:\ProgramData\PrintBill\pc-settings.txt`. Whoever signs in gets a PrintBill that already knows them, and a change one person saves in Settings is picked up by the others.
+- Each person keeps their own print log, their own start-at-sign-in switch and their own update settings.
+
+**A PC that was set up with an earlier version** (before December 9, 2026) has the Billing Printer but not the part for everyone. Settings says so in red under **2. Billing Printer**. Press **Create Billing Printer…** there once and approve the administrator prompt.
 
 To skip the question, name the printer on the line, exactly as Windows shows it under Printers & scanners:
 
@@ -217,7 +225,9 @@ Each Windows user on each PC has their own database, and client names are part o
 - **Color or Black & White** is chosen by the person printing. PrintBill pre-selects it when the job says how it was sent.
 - **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
 - **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.
-- **One PrintBill per PC.** If two people are signed in at once, the first one's PrintBill receives every job.
+- **Jobs stuck in the Billing Printer queue with "Error"** mean nobody's PrintBill is running to receive them. The usual reason is a person other than the one who installed it printing on a PC that was not yet set up for everyone (see *Set up a PC in one command*). The jobs go through by themselves once PrintBill is running for the person signed in.
+- **One PrintBill at a time per PC.** If two people are signed in at once (Switch user), the first one's PrintBill receives every job, and its questions appear on that person's screen. Sign out instead of switching.
+- **Uninstalling** removes PrintBill for the person who does it, and Windows will not bring it back for them. On a PC set up for everyone it also offers to stop setting it up for other people.
 - **Billing Printer shows Offline:** open its port in Printer properties > Ports > Configure Port and clear **SNMP Status Enabled**.
 - **Printer options missing** (trays, finisher): set them under Printer properties > Device Settings on Billing Printer. It cannot query the printer for them itself.
 - **Checking a page count:** after any job, `last-job-info.txt` in the data folder says what kind of print data it was, what was counted, and what Windows reported. It holds the document's name but none of its content. To add exact counting for another printer language, also tick **Keep a copy of the most recent job's data** in Settings, print one job, and send `last-job-sample.prn`.

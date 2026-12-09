@@ -222,19 +222,35 @@ if ($madePrinter) {
         $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$second", $secure)
         New-Item -ItemType Directory -Path $work -Force | Out-Null
         Copy-Item -Path (Join-Path (Split-Path $Harness) '*') -Destination $work -Recurse -Force
-        # What Windows does at sign-in: run the copy in Program Files with /seed, as that person.
-        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Users\Public' -PassThru -ErrorAction Stop
+        icacls.exe $work /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q | Out-Null
+        # Where that person's folders are, asked as that person (this also creates their Windows profile, as a first sign-in does).
+        $whereOut = Join-Path $work 'second-where.txt'
+        $p = Start-Process -FilePath (Join-Path $work 'UiShots.exe') -ArgumentList @('usersettings', (Join-Path $work 'unused0.db'), $whereOut) -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory $work -PassThru -ErrorAction Stop
         $null = $p.Handle
-        if (-not $p.WaitForExit(120000)) { throw "the sign-in step did not finish in two minutes" }
+        if (-not $p.WaitForExit(120000)) { throw "a program started as the second user did not finish in two minutes" }
+        Get-Content $whereOut -ErrorAction Stop | ForEach-Object { Write-Host "    $_" }
+        if (-not (Select-String -Path $whereOut -SimpleMatch "USER=$second" -Quiet)) { throw "the program did not run as $second" }
+        $secondData = ((Get-Content $whereOut) -match '^DATADIR=')[0].Substring(8)
+        $secondExe = Join-Path (((Get-Content $whereOut) -match '^INSTALLDIR=')[0].Substring(11)) 'PrintBill.exe'
+        if ($secondData -notlike "*$second*") { throw "Windows gave the second user no profile folder of their own ($secondData)" }
         $madeUser = $true
     } catch {
         Write-Host "  skip this machine would not run a program as a second user ($($_.Exception.Message))"
     }
     if ($madeUser) {
-        $secondExe = Join-Path $secondProfile 'AppData\Local\Programs\PrintBill\PrintBill.exe'
-        $secondData = Join-Path $secondProfile 'AppData\Local\PrintBill'
+        Expect (Select-String -Path $whereOut -SimpleMatch 'INSTALLED=False' -Quiet) "the second person has no PrintBill to begin with"
+        # What Windows does at sign-in: run the copy in Program Files with /seed, as that person.
+        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory 'C:\Users\Public' -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "FAILED: the sign-in step did not finish in two minutes" }
+        Write-Host "    the sign-in step ended with code $($p.ExitCode)"
         foreach ($i in 1..40) { if (Test-Path $secondExe) { break }; Start-Sleep -Milliseconds 500 }
         Get-Content (Join-Path $secondData 'install-log.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+        if (-not (Test-Path $secondExe)) {
+            Get-ChildItem -Path 'C:\Users' -Directory | ForEach-Object { Write-Host "    profile folder: $($_.FullName)" }
+            Get-ChildItem -Path 'C:\Users\*\AppData\Local\Programs\PrintBill\PrintBill.exe', 'C:\Users\Public\Programs\PrintBill\PrintBill.exe' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    found: $($_.FullName)" }
+            Get-CimInstance Win32_Process -Filter "Name='PrintBill.exe'" | ForEach-Object { Write-Host "    running: $($_.ExecutablePath) as $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User)" }
+        }
         Expect (Test-Path $secondExe) "PrintBill was installed for the second person without anyone doing anything"
         function SecondCopies { @(Get-CimInstance Win32_Process -Filter "Name='PrintBill.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq $second }) }
         foreach ($i in 1..40) { if ((SecondCopies).Count -ge 1) { break }; Start-Sleep -Milliseconds 500 }
@@ -243,7 +259,7 @@ if ($madePrinter) {
         Expect ($theirs[0].ExecutablePath -eq $secondExe) "from that person's own folder"
 
         $report = Join-Path $work 'second-settings.txt'
-        $p = Start-Process -FilePath (Join-Path $work 'UiShots.exe') -ArgumentList @('usersettings', (Join-Path $work 'unused.db'), $report) -Credential $cred -LoadUserProfile -WorkingDirectory $work -PassThru
+        $p = Start-Process -FilePath (Join-Path $work 'UiShots.exe') -ArgumentList @('usersettings', (Join-Path $work 'unused.db'), $report) -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory $work -PassThru
         $null = $p.Handle
         if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: reading the second person's settings did not finish" }
         Get-Content $report | ForEach-Object { Write-Host "    $_" }
@@ -267,7 +283,7 @@ if ($madePrinter) {
 
         # Signing in again changes nothing: one copy, no second install.
         $stamp = (Get-Item $secondExe).LastWriteTimeUtc
-        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Users\Public' -PassThru
+        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -UseNewEnvironment -WorkingDirectory 'C:\Users\Public' -PassThru
         $null = $p.Handle
         $null = $p.WaitForExit(60000)
         Start-Sleep -Seconds 2

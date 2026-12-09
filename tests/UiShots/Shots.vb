@@ -126,6 +126,8 @@ Public Module Shots
                         Using own As New Store(AppPaths.DatabasePath)
                             Dim effective As AppSettings = SettingsIo.Load(own)
                             lines.Add("USER=" & Environment.UserName)
+                            lines.Add("DATADIR=" & AppPaths.DataDir)
+                            lines.Add("INSTALLDIR=" & Installer.InstallDir)
                             lines.Add("CONFIGURED=" & effective.IsConfigured.ToString())
                             lines.Add("TARGET=" & effective.TargetDescription)
                             lines.Add("PRICES=" & effective.PriceBw.ToString(Globalization.CultureInfo.InvariantCulture) & "/" & effective.PriceColor.ToString(Globalization.CultureInfo.InvariantCulture))
@@ -136,6 +138,8 @@ Public Module Shots
                             lines.Add("DECLINED=" & Installer.HasDeclined().ToString())
                         End Using
                     Catch ex As Exception
+                        lines.Add("USER=" & Environment.UserName)
+                        lines.Add("LOCALAPPDATA=" & Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))
                         lines.Add("FAILED=" & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), lines)
