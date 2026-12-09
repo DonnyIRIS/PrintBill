@@ -227,7 +227,7 @@ Public Class SettingsForm
 
         ' ----------------------------------------------------- 5. updates
         root.Controls.Add(Ui.MakeLabel("5.  Updates", True))
-        _chkUpdateAuto.Text = "Install new &versions automatically (looks a minute after starting, then every hour)"
+        _chkUpdateAuto.Text = "Install new &versions automatically (looks a minute after starting, then every 15 minutes)"
         _chkUpdateAuto.AutoSize = True
         _chkUpdateAuto.Margin = New Padding(17, 3, 3, 3)
         _chkUpdateAuto.Checked = settings.UpdateAuto
