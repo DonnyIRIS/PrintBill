@@ -33,6 +33,7 @@ Public Class SettingsForm
 
     Private ReadOnly _chkStartup As New CheckBox()
     Private ReadOnly _chkSample As New CheckBox()
+    Private ReadOnly _numStuck As New NumericUpDown()
     Private ReadOnly _btnInstall As Button = Ui.MakeButton("Install for this user")
     Private ReadOnly _btnUninstall As Button = Ui.MakeButton("Uninstall…")
     Private ReadOnly _btnDesktopIcon As Button = Ui.MakeButton("Add desktop icon")
@@ -204,6 +205,18 @@ Public Class SettingsForm
         _chkSample.Margin = New Padding(17, 3, 3, 3)
         _chkSample.Checked = settings.KeepSample
         root.Controls.Add(_chkSample)
+        _numStuck.Minimum = 0
+        _numStuck.Maximum = AppSettings.MaxStuckClearMinutes
+        _numStuck.Width = 64
+        _numStuck.Value = Math.Max(0, Math.Min(AppSettings.MaxStuckClearMinutes, settings.StuckClearMinutes))
+        Dim stuckLabel As Label = Ui.MakeLabel("&Remove a job that has been stuck in a print queue for")
+        Dim stuckRow As FlowLayoutPanel = Ui.MakeFlow(stuckLabel, _numStuck, Ui.MakeLabel("minutes  (0 = never)"))
+        stuckRow.Margin = New Padding(14, 0, 0, 0)
+        root.Controls.Add(stuckRow)
+        Dim stuckHint As Label = Ui.MakeHint("PrintBill notices a job that cannot be printed, says why, and after this long removes it so that it does not print later " &
+                                            "when nobody expects it. A removed job that was already billed is taken off the print log. Check Printing in the PrintBill icon's menu shows the same at any time.", WrapWidth)
+        stuckHint.Margin = New Padding(17, 0, 3, 6)
+        root.Controls.Add(stuckHint)
         Dim pcButtons As FlowLayoutPanel = Ui.MakeFlow(_btnInstall, _btnDesktopIcon, _btnOpenFolder, _btnUninstall)
         pcButtons.Margin = New Padding(14, 4, 0, 0)
         root.Controls.Add(pcButtons)
@@ -530,6 +543,7 @@ Public Class SettingsForm
             .PriceBw = Pricing.ClampPrice(_numBw.Value),
             .PriceColor = Pricing.ClampPrice(_numColor.Value),
             .KeepSample = _chkSample.Checked,
+            .StuckClearMinutes = CInt(_numStuck.Value),
             .UpdateAuto = _chkUpdateAuto.Checked,
             .UpdateRepo = _txtUpdateRepo.Text.Trim(),
             .UpdateToken = _original.UpdateToken}

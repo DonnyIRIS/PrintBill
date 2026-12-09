@@ -28,6 +28,8 @@
     <Compile Include="..\..\PrinterChoice.vb" Link="Core\PrinterChoice.vb" />
     <Compile Include="..\..\PcSettings.vb" Link="Core\PcSettings.vb" />
     <Compile Include="..\..\PcSetupScript.vb" Link="Core\PcSetupScript.vb" />
+    <Compile Include="..\..\PrintHealth.vb" Link="Core\PrintHealth.vb" />
+    <Compile Include="..\..\PrinterProbe.vb" Link="Core\PrinterProbe.vb" />
   </ItemGroup>
 
 </Project>

@@ -122,6 +122,141 @@ Public NotInheritable Class Spooler
     <DllImport("winspool.drv", SetLastError:=True)>
     Private Shared Function WritePrinter(hPrinter As IntPtr, pBytes As Byte(), dwCount As Integer, ByRef dwWritten As Integer) As Boolean
     End Function
+    <DllImport("winspool.drv", EntryPoint:="SetJobW", CharSet:=CharSet.Unicode, SetLastError:=True)>
+    Private Shared Function SetJob(hPrinter As IntPtr, jobId As Integer, level As Integer, pJob As IntPtr, command As Integer) As Boolean
+    End Function
+
+    Private Const PRINTER_ATTRIBUTE_WORK_OFFLINE As Integer = &H400
+    Private Const JOB_CONTROL_RESTART As Integer = 4
+    Private Const JOB_CONTROL_DELETE As Integer = 5
+
+    ' ------------------------------------------------------ queues and jobs
+
+    ''' <summary>
+    ''' A printer's state as Windows sees it, with the jobs waiting in it. Exists is False when Windows has
+    ''' no such printer for this person or would not open it.
+    ''' </summary>
+    Public Shared Function GetQueue(printerName As String) As QueueState
+        Dim state As New QueueState() With {.Name = If(printerName, "")}
+        If String.IsNullOrWhiteSpace(printerName) Then Return state
+        Dim h As IntPtr = IntPtr.Zero
+        Dim buffer As IntPtr = IntPtr.Zero
+        Dim jobs As IntPtr = IntPtr.Zero
+        Try
+            If Not OpenPrinter(printerName, h, IntPtr.Zero) Then Return state
+            Dim needed As Integer = 0
+            GetPrinter(h, 2, IntPtr.Zero, 0, needed)
+            If needed <= 0 Then Return state
+            buffer = Marshal.AllocHGlobal(needed)
+            If Not GetPrinter(h, 2, buffer, needed, needed) Then Return state
+            Dim info As PRINTER_INFO_2 = DirectCast(Marshal.PtrToStructure(buffer, GetType(PRINTER_INFO_2)), PRINTER_INFO_2)
+            state.Exists = True
+            state.Status = info.Status
+            state.WorkOffline = (info.Attributes And PRINTER_ATTRIBUTE_WORK_OFFLINE) <> 0
+            state.SpoolsWholeJobFirst = (info.Attributes And PRINTER_ATTRIBUTE_QUEUED) <> 0
+            state.Driver = PtrText(info.pDriverName)
+            state.Port = PtrText(info.pPortName)
+
+            Dim returned As Integer = 0
+            needed = 0
+            EnumJobs(h, 0, 200, 2, IntPtr.Zero, 0, needed, returned)
+            If needed > 0 Then
+                jobs = Marshal.AllocHGlobal(needed)
+                If EnumJobs(h, 0, 200, 2, jobs, needed, needed, returned) Then
+                    Dim size As Integer = Marshal.SizeOf(GetType(JOB_INFO_2))
+                    For i As Integer = 0 To returned - 1
+                        Dim job As JOB_INFO_2 = DirectCast(Marshal.PtrToStructure(IntPtr.Add(jobs, i * size), GetType(JOB_INFO_2)), JOB_INFO_2)
+                        state.Jobs.Add(New QueueJob() With {
+                            .JobId = job.JobId,
+                            .Document = PtrText(job.pDocument),
+                            .Owner = PtrText(job.pUserName),
+                            .Status = job.Status,
+                            .StatusText = PtrText(job.pStatus),
+                            .Submitted = ToLocal(job.Submitted),
+                            .Pages = Math.Max(0, job.TotalPages),
+                            .Bytes = CLng(job.Size) And &HFFFFFFFFL})
+                    Next
+                End If
+            End If
+        Catch
+            ' Whatever was read up to here is returned.
+        Finally
+            If jobs <> IntPtr.Zero Then Marshal.FreeHGlobal(jobs)
+            If buffer <> IntPtr.Zero Then Marshal.FreeHGlobal(buffer)
+            If h <> IntPtr.Zero Then ClosePrinter(h)
+        End Try
+        Return state
+    End Function
+
+    ''' <summary>
+    ''' Removes a job from a printer's queue. Returns False with the reason when Windows refuses,
+    ''' which is what happens to a job that belongs to somebody else.
+    ''' </summary>
+    Public Shared Function DeleteJob(printerName As String, jobId As Integer, ByRef problem As String) As Boolean
+        Return ControlJob(printerName, jobId, JOB_CONTROL_DELETE, problem)
+    End Function
+
+    ''' <summary>Tells Windows to send a job again from the start.</summary>
+    Public Shared Function RestartJob(printerName As String, jobId As Integer, ByRef problem As String) As Boolean
+        Return ControlJob(printerName, jobId, JOB_CONTROL_RESTART, problem)
+    End Function
+
+    Private Shared Function ControlJob(printerName As String, jobId As Integer, command As Integer, ByRef problem As String) As Boolean
+        Dim h As IntPtr = IntPtr.Zero
+        Try
+            If Not OpenPrinter(printerName, h, IntPtr.Zero) Then
+                problem = "Windows could not open the printer """ & printerName & """ (" & LastErrorText() & ")."
+                Return False
+            End If
+            If Not SetJob(h, jobId, 0, IntPtr.Zero, command) Then
+                Dim code As Integer = Marshal.GetLastWin32Error()
+                problem = If(code = 5, "it belongs to another person; only they or an administrator can remove it", New Win32Exception(code).Message)
+                Return False
+            End If
+            problem = ""
+            Return True
+        Catch ex As Exception
+            problem = ex.Message
+            Return False
+        Finally
+            If h <> IntPtr.Zero Then ClosePrinter(h)
+        End Try
+    End Function
+
+    Private Shared Function ToLocal(t As SYSTEMTIME) As DateTime
+        Try
+            If t.wYear < 1990 Then Return DateTime.MinValue
+            Return New DateTime(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, DateTimeKind.Utc).ToLocalTime()
+        Catch
+            Return DateTime.MinValue
+        End Try
+    End Function
+
+    ''' <summary>What a Windows port points at. IsTcpIp is False for anything that is not a "Standard TCP/IP" port.</summary>
+    Public Shared Function PortTargetOf(portName As String) As PortTarget
+        Dim target As New PortTarget()
+        If String.IsNullOrWhiteSpace(portName) Then Return target
+        Try
+            Using key As Microsoft.Win32.RegistryKey = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                "SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\" & portName)
+                If key Is Nothing Then Return target
+                target.IsTcpIp = True
+                Dim host As String = TryCast(key.GetValue("HostName"), String)
+                If String.IsNullOrWhiteSpace(host) Then host = TryCast(key.GetValue("IPAddress"), String)
+                target.Host = If(host, "").Trim()
+                target.Number = 9100
+                Dim rawNumber As Object = key.GetValue("PortNumber")
+                If rawNumber IsNot Nothing Then target.Number = Convert.ToInt32(rawNumber)
+                Dim rawProtocol As Object = key.GetValue("Protocol")
+                If rawProtocol IsNot Nothing Then target.IsRaw = Convert.ToInt32(rawProtocol) = 1
+                Dim rawSnmp As Object = key.GetValue("SNMP Enabled")
+                If rawSnmp IsNot Nothing Then target.SnmpEnabled = Convert.ToInt32(rawSnmp) <> 0
+            End Using
+        Catch
+            ' Unreadable is treated as "not a network port PrintBill can describe".
+        End Try
+        Return target
+    End Function
 
     ''' <summary>Driver and port of an installed printer.</summary>
     Public Class PrinterDetails
@@ -236,10 +371,16 @@ Public NotInheritable Class Spooler
     ''' Throws IOException with a plain message on failure.
     ''' </summary>
     Public Shared Sub SendRaw(printerName As String, dataPath As String, documentName As String, progress As Action(Of Long, Long))
+        SendRawJob(printerName, dataPath, documentName, progress)
+    End Sub
+
+    ''' <summary>As SendRaw, and returns the number Windows gave the job in that printer's queue.</summary>
+    Public Shared Function SendRawJob(printerName As String, dataPath As String, documentName As String, progress As Action(Of Long, Long)) As Integer
         Dim total As Long = New FileInfo(dataPath).Length
         Dim h As IntPtr = IntPtr.Zero
         Dim docStarted As Boolean = False
         Dim pageStarted As Boolean = False
+        Dim windowsJobId As Integer = 0
         Try
             If Not OpenPrinter(printerName, h, IntPtr.Zero) Then
                 Throw New IOException("Windows could not open the printer """ & printerName & """ (" & LastErrorText() & ").")
@@ -248,7 +389,8 @@ Public NotInheritable Class Spooler
                 .pDocName = If(String.IsNullOrWhiteSpace(documentName), "PrintBill job", documentName),
                 .pOutputFile = Nothing,
                 .pDatatype = "RAW"}
-            If StartDocPrinter(h, 1, doc) = 0 Then
+            windowsJobId = StartDocPrinter(h, 1, doc)
+            If windowsJobId = 0 Then
                 Throw New IOException("Windows would not start a job on """ & printerName & """ (" & LastErrorText() & ").")
             End If
             docStarted = True
@@ -289,7 +431,8 @@ Public NotInheritable Class Spooler
                 ClosePrinter(h)
             End If
         End Try
-    End Sub
+        Return windowsJobId
+    End Function
 
     Private Shared Function LastErrorText() As String
         Return New Win32Exception(Marshal.GetLastWin32Error()).Message

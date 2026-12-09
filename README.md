@@ -214,6 +214,17 @@ If any check fails, nothing changes and Settings shows the reason next to **Chec
 
 Each Windows user on each PC has their own database, and client names are part of it, so a name entered on one PC is not known on another. Use **Export to Excel** to combine PCs.
 
+## When a job does not print
+
+PrintBill watches the two places a job can get stuck: the Billing Printer's queue (on the way to PrintBill) and, when jobs are sent on through the real printer's Windows entry, that printer's queue. It looks every 20 seconds.
+
+- **It says what is stuck and why.** A job that has been in trouble for a minute brings up a notice and the **Check Printing** window, with the reason in plain words: the printer is offline, out of paper, has a jam or an open door, is paused in Windows, and so on.
+- **It asks the printer itself.** When the printer's network address is known, PrintBill checks that its printing port answers and asks it the standard status question (SNMP) for paper, toner, doors and jams, and for what its screen shows. Nothing is printed and nothing on the printer is changed. Many printers have status answers switched off; PrintBill then says so and reports only whether the printer is reachable. A printer on a USB, WSD or maker-specific port has no address to ask at, so only what Windows reports is known.
+- **A send that fails tells you why.** When a job cannot be sent to a printer at an address, the message in the billing window includes the printer's own reason. The job stays held and nothing is logged until it has been sent.
+- **It clears stuck jobs.** **Clear stuck jobs…** in Check Printing removes them at once. A job stuck for 30 minutes is removed automatically, so that it does not print later when nobody expects it; change the time, or set 0 for never, under **4. This PC** in Settings. A removed job that had already been billed is taken off the print log. A job that belongs to another Windows user can only be removed by that person or an administrator, and Check Printing says so.
+- **Check Printing at any time:** right-click the PrintBill icon and choose **Check Printing…**, or run `PrintBill.exe /check`. It lists what is wrong, what to do about each thing, and what is fine. **Copy report** puts all of it on the clipboard, with PrintBill's recent activity, to paste into an e-mail.
+- **`activity-log.txt`** in the data folder is a running record of jobs received, sent and logged, and of anything that got stuck. It holds document names but nothing of the documents themselves.
+
 ## Things to know
 
 - **Page counts** come from two places, and the prompt says which was used:
@@ -237,8 +248,8 @@ Each Windows user on each PC has their own database, and client names are part o
 - Root: the Visual Studio solution and all program source files.
 - `.github/workflows/release.yml`: tests, builds, checks on Windows and publishes a release on every push to `main`.
 - `Install-PrintBill.ps1`: sets a PC up in one command.
-- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, and the self-update swap on a running copy.
-- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export and the update rules (run on .NET 8, not part of the solution).
+- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, a job printed to the Billing Printer reaching PrintBill, a second Windows user getting PrintBill at sign-in, a stuck job being noticed and removed, and the self-update swap on a running copy.
+- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export, the update rules, the PC's shared settings, stuck-job detection and the printer status question (run on .NET 8, not part of the solution).
 - `tests/samples`: small print jobs in several printer languages, used by the tests.
 - `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.
 

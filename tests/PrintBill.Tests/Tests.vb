@@ -33,6 +33,10 @@ Public Module Tests
         Run("no-charge billing number", AddressOf TestNoCharge)
         Run("settings shared by everyone on a PC", AddressOf TestPcSettings)
         Run("administrator setup script", AddressOf TestPcSetupScript)
+        Run("stuck jobs", AddressOf TestStuckJobs)
+        Run("asking the printer", AddressOf TestSnmp)
+        Run("printing check", AddressOf TestHealth)
+        Run("asking a printer over the network", AddressOf TestPrinterProbe)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
@@ -316,6 +320,408 @@ Public Module Tests
         Dim remove As String = PcSetupScript.RemoveSeedText()
         Check(remove.Contains("Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PrintBill'"), "setup script: removal takes the sign-in entry away")
         Check(Not remove.Contains("Remove-Printer"), "setup script: removal leaves the Billing Printer alone")
+    End Sub
+
+    Private Function QJob(id As Integer, status As Integer, Optional document As String = "Trust.pdf", Optional owner As String = "Lisa") As QueueJob
+        Return New QueueJob() With {.JobId = id, .Status = status, .Document = document, .Owner = owner, .Submitted = New DateTime(2026, 12, 8, 15, 53, 0)}
+    End Function
+
+    Private Sub TestStuckJobs()
+        ' What Windows' flags mean.
+        CheckEq(PrintHealth.JobTrouble(QJob(1, 0)).Count, 0, "stuck: a waiting job is fine")
+        CheckEq(PrintHealth.JobTrouble(QJob(1, PrintHealth.JobPrinting)).Count, 0, "stuck: a printing job is fine")
+        CheckEq(PrintHealth.JobTrouble(QJob(1, PrintHealth.JobSpooling)).Count, 0, "stuck: a spooling job is fine")
+        CheckEq(String.Join("; ", PrintHealth.JobTrouble(QJob(1, PrintHealth.JobPrinting Or PrintHealth.JobError))), "Windows could not deliver it", "stuck: printing with an error")
+        CheckEq(String.Join("; ", PrintHealth.JobTrouble(QJob(1, PrintHealth.JobError Or PrintHealth.JobPaperOut))), "the printer is out of paper", "stuck: the specific reason replaces the general one")
+        CheckEq(String.Join("; ", PrintHealth.JobTrouble(QJob(1, PrintHealth.JobOffline))), "the printer is offline", "stuck: offline")
+        CheckEq(PrintHealth.JobTrouble(QJob(1, PrintHealth.JobError Or PrintHealth.JobDeleting)).Count, 0, "stuck: a job being deleted is not in trouble")
+        CheckEq(PrintHealth.JobTrouble(QJob(1, PrintHealth.JobError Or PrintHealth.JobPrinted)).Count, 0, "stuck: a printed job is not in trouble")
+        CheckEq(PrintHealth.JobStatusWords(QJob(1, PrintHealth.JobPrinting Or PrintHealth.JobError)), "printing, error", "stuck: status in Windows' words")
+        CheckEq(PrintHealth.JobStatusWords(QJob(1, 0)), "waiting", "stuck: no flags reads as waiting")
+        Dim withText As QueueJob = QJob(1, PrintHealth.JobError)
+        withText.StatusText = "Load Letter"
+        Check(PrintHealth.JobTrouble(withText).Contains("status text: Load Letter"), "stuck: the printer software's own words are passed on")
+
+        CheckEq(PrintHealth.PrinterTrouble(0, False).Count, 0, "stuck: a ready printer")
+        Check(PrintHealth.PrinterTrouble(PrintHealth.PrinterPaperOut Or PrintHealth.PrinterDoorOpen, False).Count = 2, "stuck: two printer conditions")
+        Check(PrintHealth.PrinterTrouble(0, True)(0).Contains("Use Printer Offline"), "stuck: Use Printer Offline")
+        CheckEq(String.Join("; ", PrintHealth.PrinterTrouble(PrintHealth.PrinterError, False)), "it reports an error", "stuck: a bare error flag")
+        CheckEq(PrintHealth.PrinterTrouble(PrintHealth.PrinterTonerLow, False).Count, 0, "stuck: low toner does not stop printing")
+
+        ' A job counts as stuck only after a minute of unbroken trouble.
+        Dim tracker As New PrintHealth.StuckTracker() With {.AfterSeconds = 60}
+        Dim t0 As New DateTime(2026, 12, 8, 15, 53, 0)
+        Dim q As New QueueState() With {.Name = "Billing Printer", .Exists = True}
+        q.Jobs.Add(QJob(20, PrintHealth.JobPrinting Or PrintHealth.JobError))
+        q.Jobs.Add(QJob(22, 0))
+        CheckEq(tracker.Observe(q, t0).Count, 0, "stuck: trouble just seen is not stuck yet")
+        CheckEq(tracker.Observe(q, t0.AddSeconds(59)).Count, 0, "stuck: 59 seconds is not stuck yet")
+        Dim stuck As List(Of StuckJob) = tracker.Observe(q, t0.AddSeconds(60))
+        CheckEq(stuck.Count, 1, "stuck: after a minute the job is stuck")
+        CheckEq(stuck(0).Job.JobId, 20, "stuck: the job in trouble, not the one waiting behind it")
+        Check(stuck(0).IsNew, "stuck: reported as new the first time")
+        CheckEq(stuck(0).Since, t0, "stuck: since when")
+        Check(Not tracker.Observe(q, t0.AddSeconds(80))(0).IsNew, "stuck: not new the second time")
+
+        ' It recovers for a moment: the clock starts again.
+        q.Jobs(0).Status = PrintHealth.JobPrinting
+        CheckEq(tracker.Observe(q, t0.AddSeconds(90)).Count, 0, "stuck: a job that recovers is no longer stuck")
+        q.Jobs(0).Status = PrintHealth.JobPrinting Or PrintHealth.JobError
+        CheckEq(tracker.Observe(q, t0.AddSeconds(100)).Count, 0, "stuck: trouble after a recovery starts from zero")
+        Dim again As List(Of StuckJob) = tracker.Observe(q, t0.AddSeconds(161))
+        Check(again.Count = 1 AndAlso again(0).IsNew, "stuck: and is reported as new again after another minute")
+
+        ' The job leaves the queue.
+        q.Jobs.RemoveAt(0)
+        CheckEq(tracker.Observe(q, t0.AddSeconds(170)).Count, 0, "stuck: a job that has gone is forgotten")
+
+        ' A paused printer holds up everything waiting in it; two queues are kept apart.
+        Dim real As New QueueState() With {.Name = "Office LaserJet", .Exists = True, .Status = PrintHealth.PrinterPaused}
+        real.Jobs.Add(QJob(20, 0, "Letter.docx"))
+        real.Jobs.Add(QJob(31, PrintHealth.JobSpooling, "Still arriving.docx"))
+        tracker.Observe(real, t0)
+        Dim held As List(Of StuckJob) = tracker.Observe(real, t0.AddSeconds(61))
+        CheckEq(held.Count, 1, "stuck: a job waiting in a paused printer is stuck; one still spooling is not")
+        Check(held(0).Reasons(0).Contains("paused"), "stuck: and the reason is the printer's")
+        CheckEq(held(0).Queue, "Office LaserJet", "stuck: which queue")
+        CheckEq(tracker.Observe(New QueueState() With {.Name = "Office LaserJet", .Exists = False}, t0.AddSeconds(70)).Count, 0, "stuck: a printer that is gone has no stuck jobs")
+        CheckEq(PrintHealth.JobsInTrouble(real).Count, 1, "stuck: jobs in trouble right now")
+        CheckEq(PrintHealth.JobsInTrouble(Nothing).Count, 0, "stuck: no queue, no trouble")
+    End Sub
+
+    Private Sub TestSnmp()
+        ' The question, byte for byte (SNMP v1 get, community public, request 1, sysDescr.0).
+        Dim q As Byte() = PrintHealth.SnmpGet("public", 1, PrintHealth.OidDescription)
+        CheckEq(BitConverter.ToString(q), "30-26-02-01-00-04-06-70-75-62-6C-69-63-A0-19-02-01-01-02-01-00-02-01-00-30-0E-30-0C-06-08-2B-06-01-02-01-01-01-00-05-00", "snmp: the question is well formed")
+        Dim big As Byte() = PrintHealth.SnmpGet("public", 70000, PrintHealth.OidErrorState)
+        Check(BitConverter.ToString(big).Contains("02-03-01-11-70"), "snmp: a large request number is encoded in three bytes")
+        Check(BitConverter.ToString(big).Contains("06-0B-2B-06-01-02-01-19-03-05-01-02-01"), "snmp: the printer error-state value is asked for")
+        Check(BitConverter.ToString(PrintHealth.SnmpGet("public", 200, PrintHealth.OidDescription)).Contains("02-02-00-C8"), "snmp: a request number with the top bit set stays positive")
+
+        ' Answers: text, a number, flags, "no such value".
+        Dim text As Byte() = {&H30, &H2E, &H2, &H1, &H0, &H4, &H6, &H70, &H75, &H62, &H6C, &H69, &H63, &HA2, &H21, &H2, &H1, &H1, &H2, &H1, &H0, &H2, &H1, &H0,
+                              &H30, &H16, &H30, &H14, &H6, &H8, &H2B, &H6, &H1, &H2, &H1, &H1, &H1, &H0, &H4, &H8, &H48, &H50, &H20, &H4C, &H61, &H73, &H65, &H72}
+        Dim r As PrintHealth.SnmpReply = PrintHealth.SnmpParse(text)
+        Check(r IsNot Nothing, "snmp: a text answer is understood")
+        CheckEq(r.RequestId, 1, "snmp: request number")
+        CheckEq(r.Oid, PrintHealth.OidDescription, "snmp: which value")
+        CheckEq(r.Text, "HP Laser", "snmp: the text")
+        Check(r.HasValue AndAlso Not r.IsNumber, "snmp: it is a value, not a number")
+
+        Dim number As Byte() = {&H30, &H29, &H2, &H1, &H0, &H4, &H6, &H70, &H75, &H62, &H6C, &H69, &H63, &HA2, &H1C, &H2, &H1, &H7, &H2, &H1, &H0, &H2, &H1, &H0,
+                                &H30, &H11, &H30, &HF, &H6, &HA, &H2B, &H6, &H1, &H2, &H1, &H19, &H3, &H5, &H1, &H1, &H2, &H1, &H4}
+        ' (The value above is 1.3.6.1.2.1.25.3.5.1.1 without the last ".1": still a number answer.)
+        r = PrintHealth.SnmpParse(number)
+        Check(r IsNot Nothing AndAlso r.IsNumber AndAlso r.Number = 4, "snmp: a number answer")
+        CheckEq(r.RequestId, 7, "snmp: its request number")
+
+        Dim noSuch As Byte() = {&H30, &H26, &H2, &H1, &H0, &H4, &H6, &H70, &H75, &H62, &H6C, &H69, &H63, &HA2, &H19, &H2, &H1, &H1, &H2, &H1, &H2, &H2, &H1, &H1,
+                                &H30, &HE, &H30, &HC, &H6, &H8, &H2B, &H6, &H1, &H2, &H1, &H1, &H1, &H0, &H5, &H0}
+        r = PrintHealth.SnmpParse(noSuch)
+        Check(r IsNot Nothing AndAlso Not r.HasValue AndAlso r.ErrorStatus = 2, "snmp: 'no such value' is understood and is not a value")
+
+        Check(PrintHealth.SnmpParse(Nothing) Is Nothing, "snmp: nothing in, nothing out")
+        Check(PrintHealth.SnmpParse(New Byte() {1, 2, 3}) Is Nothing, "snmp: three stray bytes are not an answer")
+        Check(PrintHealth.SnmpParse(q) Is Nothing, "snmp: a question is not an answer")
+        Dim cut(19) As Byte
+        Array.Copy(text, cut, 20)
+        Check(PrintHealth.SnmpParse(cut) Is Nothing, "snmp: an answer that was cut short is refused, not half read")
+        Dim rnd As New Random(11)
+        For i As Integer = 1 To 300
+            Dim junk(rnd.Next(1, 80)) As Byte
+            rnd.NextBytes(junk)
+            If i Mod 2 = 0 Then junk(0) = &H30
+            PrintHealth.SnmpParse(junk)
+        Next
+        Check(True, "snmp: 300 random packets do not crash the reader")
+
+        ' The printer's flags.
+        Dim problems As New List(Of String)()
+        Dim warnings As New List(Of String)()
+        PrintHealth.DescribeErrorState(New Byte() {&H40}, problems, warnings)
+        CheckEq(String.Join(";", problems), "out of paper", "snmp: out of paper")
+        CheckEq(warnings.Count, 0, "snmp: and nothing else")
+        problems.Clear()
+        PrintHealth.DescribeErrorState(New Byte() {&H2C, &H0}, problems, warnings)
+        CheckEq(String.Join(";", problems), "a door or cover is open;paper jam", "snmp: door open and jam")
+        CheckEq(String.Join(";", warnings), "toner or ink is low", "snmp: low toner is a note, not a stop")
+        problems.Clear()
+        warnings.Clear()
+        PrintHealth.DescribeErrorState(New Byte() {&H0, &H4}, problems, warnings)
+        CheckEq(String.Join(";", warnings), "a paper tray is empty", "snmp: second byte, an empty tray")
+        CheckEq(problems.Count, 0, "snmp: one empty tray is not a stop")
+        PrintHealth.DescribeErrorState(New Byte() {}, problems, warnings)
+        PrintHealth.DescribeErrorState(Nothing, problems, warnings)
+        PrintHealth.DescribeErrorState(New Byte() {0, 0, &HFF, &HFF}, problems, warnings)
+        CheckEq(problems.Count, 0, "snmp: no flags, and flags beyond the known ones, mean no problem")
+
+        CheckEq(PrintHealth.PrinterStateWords(3, 2), "idle", "snmp: idle")
+        CheckEq(PrintHealth.PrinterStateWords(4, 2), "printing", "snmp: printing")
+        CheckEq(PrintHealth.PrinterStateWords(1, 5), "down", "snmp: down")
+        CheckEq(PrintHealth.PrinterStateWords(0, 0), "", "snmp: it did not say")
+    End Sub
+
+    Private Function Facts() As HealthFacts
+        Dim f As New HealthFacts() With {
+            .Version = "1.7.99", .UserName = "Lisa", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
+            .ListenerRunning = True, .ListenPort = 9101, .Configured = True, .TargetDescription = "192.168.1.50:9100",
+            .BillingName = "Billing Printer", .ForEveryone = True,
+            .Billing = New QueueState() With {.Name = "Billing Printer", .Exists = True, .Driver = "HP Universal Printing PCL 6", .Port = "PrintBill_9101", .SpoolsWholeJobFirst = True},
+            .BillingPort = New PortTarget() With {.IsTcpIp = True, .Host = "127.0.0.1", .Number = 9101, .IsRaw = True, .SnmpEnabled = False},
+            .Printer = New PrinterAnswer() With {.Host = "192.168.1.50", .Port = 9100, .Reachable = True, .ConnectMs = 12, .Answered = True, .PrinterState = 3, .DeviceState = 2, .Description = "HP LaserJet"}}
+        Return f
+    End Function
+
+    Private Function Titles(findings As List(Of HealthFinding), level As HealthLevel) As String
+        Return String.Join(" | ", findings.Where(Function(x) x.Level = level).Select(Function(x) x.Title))
+    End Function
+
+    Private Sub TestHealth()
+        ' Everything in order.
+        Dim f As HealthFacts = Facts()
+        Dim r As List(Of HealthFinding) = PrintHealth.Evaluate(f)
+        CheckEq(Titles(r, HealthLevel.Problem), "", "health: nothing wrong on a healthy PC")
+        CheckEq(Titles(r, HealthLevel.Warning), "", "health: and nothing to note")
+        CheckEq(PrintHealth.Headline(r), "No problems found. Printing should work.", "health: headline when all is well")
+        Check(Titles(r, HealthLevel.Ok).Contains("The printer says it is ready (idle)"), "health: the printer's own word is shown")
+
+        ' The case from the office: somebody else's PrintBill, nobody listening, jobs stuck.
+        f = Facts()
+        f.ListenerRunning = False
+        f.ListenerProblem = "Port 9101 on this PC is already in use by another program."
+        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobPrinting Or PrintHealth.JobError, "12.8.2026 Living Revocable Trust.pdf", "Lisa Coulson"))
+        f.Billing.Jobs.Add(QJob(22, 0, "12.8.2026 Living Revocable Trust.pdf", "Lisa Coulson"))
+        r = PrintHealth.Evaluate(f)
+        Check(Titles(r, HealthLevel.Problem).Contains("PrintBill cannot receive print jobs"), "health: not receiving is a problem")
+        Check(Titles(r, HealthLevel.Problem).Contains("1 document sent to ""Billing Printer"" is stuck in its queue"), "health: the stuck job is counted (the one behind it is not)")
+        Dim stuckFinding As HealthFinding = r.First(Function(x) x.Title.Contains("stuck in its queue"))
+        Check(stuckFinding.Detail.Contains("PrintBill is not receiving"), "health: and the reason given is the real one")
+        Check(stuckFinding.Detail.Contains("Living Revocable Trust.pdf, printed by Lisa Coulson 7 minutes ago - Windows says: printing, error"), "health: document, who, when and Windows' words")
+        Check(PrintHealth.Headline(r).StartsWith("PrintBill cannot receive print jobs (and 1 more problem)"), "health: headline names the first problem and counts the rest")
+
+        ' Stuck although PrintBill is listening.
+        f = Facts()
+        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobError))
+        r = PrintHealth.Evaluate(f)
+        Check(r.First(Function(x) x.Title.Contains("stuck in its queue")).Detail.Contains("although PrintBill is listening"), "health: stuck with PrintBill listening says so")
+
+        ' Billing Printer problems.
+        f = Facts()
+        f.Billing = New QueueState() With {.Name = "Billing Printer", .Exists = False}
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("This PC has no printer named ""Billing Printer"""), "health: no Billing Printer")
+        f = Facts()
+        f.BillingPort.Number = 9100
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("does not send its jobs to PrintBill"), "health: port number is not PrintBill's")
+        f = Facts()
+        f.BillingPort.Host = "192.168.1.50"
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("does not send its jobs to PrintBill"), "health: port points at another machine")
+        f = Facts()
+        f.BillingPort = New PortTarget() With {.IsTcpIp = False}
+        f.Billing.Port = "USB001"
+        Check(PrintHealth.Evaluate(f).First(Function(x) x.Level = HealthLevel.Problem).Detail.Contains("USB001"), "health: a port of another kind is named")
+        f = Facts()
+        f.Billing.Status = PrintHealth.PrinterPaused
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("is held up in Windows: it is paused in Windows"), "health: paused Billing Printer")
+        f = Facts()
+        f.Billing.WorkOffline = True
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("Use Printer Offline"), "health: Billing Printer set to work offline")
+        f = Facts()
+        f.BillingPort.SnmpEnabled = True
+        f.Billing.SpoolsWholeJobFirst = False
+        r = PrintHealth.Evaluate(f)
+        CheckEq(r.Where(Function(x) x.Level = HealthLevel.Warning).Count(), 2, "health: status queries on and spooling off are notes")
+        CheckEq(Titles(r, HealthLevel.Problem), "", "health: but not problems")
+        Check(PrintHealth.Headline(r).StartsWith("Printing works. Worth knowing:"), "health: headline for notes only")
+        f = Facts()
+        f.ForEveryone = False
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Warning).Contains("PrintBill is set up for Lisa only on this PC"), "health: not set up for everyone")
+
+        ' No printer chosen.
+        f = Facts()
+        f.Configured = False
+        r = PrintHealth.Evaluate(f)
+        Check(Titles(r, HealthLevel.Problem).Contains("has not been told which printer"), "health: no printer chosen")
+        Check(Not r.Any(Function(x) x.Title.Contains("192.168.1.50")), "health: and then nothing is said about a printer")
+
+        ' The printer by address.
+        f = Facts()
+        f.Printer = New PrinterAnswer() With {.Host = "192.168.1.50", .Port = 9100, .Reachable = False, .ConnectProblem = "It did not answer within 4 seconds."}
+        r = PrintHealth.Evaluate(f)
+        Check(Titles(r, HealthLevel.Problem).Contains("The printer at 192.168.1.50 does not answer"), "health: printer unreachable")
+        Check(r.First(Function(x) x.Level = HealthLevel.Problem).Fix.Contains("switched on"), "health: with what to check")
+        Check(Titles(r, HealthLevel.Info).Contains("did not answer the status question"), "health: no status answer is information, not a fault")
+        f = Facts()
+        f.Printer.Problems.Add("out of paper")
+        f.Printer.Warnings.Add("toner or ink is low")
+        f.Printer.Display = "LOAD TRAY 2"
+        r = PrintHealth.Evaluate(f)
+        Check(Titles(r, HealthLevel.Problem).Contains("The printer says: out of paper"), "health: the printer's own reason")
+        Check(r.First(Function(x) x.Level = HealthLevel.Problem).Detail.Contains("LOAD TRAY 2"), "health: with what its screen shows")
+        Check(Titles(r, HealthLevel.Warning).Contains("The printer also notes: toner or ink is low"), "health: and its notes")
+        f = Facts()
+        f.Printer.Answered = False
+        r = PrintHealth.Evaluate(f)
+        CheckEq(Titles(r, HealthLevel.Problem), "", "health: a printer that prints but keeps quiet about status is not a problem")
+        f = Facts()
+        f.Printer.Port = 515
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Ok).Contains("192.168.1.50:515"), "health: an unusual port is shown")
+        f = Facts()
+        f.Printer.Reachable = False
+        f.Printer.ConnectProblem = "It refused the connection."
+        Check(PrintHealth.Evaluate(f).First(Function(x) x.Level = HealthLevel.Problem).Fix.Contains("own screen"), "health: on the network but refusing jobs gets different advice")
+
+        ' The printer through its Windows entry.
+        f = Facts()
+        f.TargetIsWindowsPrinter = True
+        f.TargetDescription = "ET-4850 Series(Network)"
+        f.Printer = Nothing
+        f.Target = New QueueState() With {.Name = "ET-4850 Series(Network)", .Exists = True, .Port = "EP37D06B:ET-4850 SERIES"}
+        r = PrintHealth.Evaluate(f)
+        CheckEq(Titles(r, HealthLevel.Problem), "", "health: a Windows printer with nothing wrong")
+        Check(Titles(r, HealthLevel.Info).Contains("The printer itself could not be asked"), "health: no address to ask at is said plainly")
+        f.Target.Status = PrintHealth.PrinterOffline
+        f.Target.Jobs.Add(QJob(40, PrintHealth.JobError Or PrintHealth.JobOffline, "Letter.docx", "Lisa"))
+        r = PrintHealth.Evaluate(f)
+        Check(Titles(r, HealthLevel.Problem).Contains("Windows reports a problem with ""ET-4850 Series(Network)"": it is offline"), "health: Windows printer offline")
+        Check(Titles(r, HealthLevel.Problem).Contains("1 document sent to ""ET-4850 Series(Network)"" has not printed"), "health: and its stuck job")
+        f.Target = New QueueState() With {.Name = "ET-4850 Series(Network)", .Exists = False}
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("Windows has no printer named ""ET-4850 Series(Network)"" for Lisa"), "health: the Windows printer is missing for this person")
+
+        ' The report.
+        f = Facts()
+        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobError, "Trust.pdf", "Lisa"))
+        f.LastReceiveProblem = "A print job stopped arriving part-way and was dropped."
+        Dim report As String = PrintHealth.ReportText(f, PrintHealth.Evaluate(f))
+        Check(report.StartsWith("PrintBill 1.7.99 printing check, 2026-12-08 16:00:00"), "health: the report starts with version and time")
+        Check(report.Contains("PC FRONTDESK, signed in as Lisa"), "health: the report says which PC and who")
+        Check(report.Contains("[PROBLEM] 1 document sent to ""Billing Printer"" is stuck in its queue"), "health: the report marks problems")
+        Check(report.Contains("    What to do: "), "health: the report says what to do")
+        Check(report.Contains("[NOTE] A job did not arrive in one piece"), "health: the report carries the last receive problem")
+        Check(report.Contains("[OK] The printer at 192.168.1.50 is switched on and answers"), "health: the report lists what is fine too")
+
+        CheckEq(PrintHealth.Ago(New DateTime(2026, 12, 8, 15, 59, 40), f.CheckedAt), "just now", "health: just now")
+        CheckEq(PrintHealth.Ago(New DateTime(2026, 12, 8, 15, 53, 0), f.CheckedAt), "7 minutes ago", "health: minutes ago")
+        CheckEq(PrintHealth.Ago(New DateTime(2026, 12, 8, 13, 0, 0), f.CheckedAt), "3 hours ago", "health: hours ago")
+        CheckEq(PrintHealth.Ago(New DateTime(2026, 12, 5, 9, 5, 0), f.CheckedAt), "on Dec 5 at 9:05 AM", "health: days ago")
+        CheckEq(PrintHealth.CountOf(1, "document"), "1 document", "health: one")
+        CheckEq(PrintHealth.CountOf(3, "document"), "3 documents", "health: several")
+    End Sub
+
+    ''' <summary>A stand-in printer on this machine: a printing port that takes connections, and a status port that answers.</summary>
+    Private Sub TestPrinterProbe()
+        Dim keepPort As Integer = PrinterProbe.SnmpPort
+        Dim printing As New Net.Sockets.TcpListener(Net.IPAddress.Loopback, 0)
+        printing.Start()
+        Dim printPort As Integer = DirectCast(printing.LocalEndpoint, Net.IPEndPoint).Port
+        Dim status As New Net.Sockets.UdpClient(New Net.IPEndPoint(Net.IPAddress.Loopback, 0))
+        Dim statusPort As Integer = DirectCast(status.Client.LocalEndPoint, Net.IPEndPoint).Port
+        Dim flags As Byte() = {&H40, &H0}
+        Dim answering As Boolean = True
+        Dim stopNow As Boolean = False
+        Dim responder As New Threading.Thread(
+            Sub()
+                status.Client.ReceiveTimeout = 200
+                Do Until stopNow
+                    Try
+                        Dim from As Net.IPEndPoint = Nothing
+                        Dim data As Byte() = status.Receive(from)
+                        If Not answering Then Continue Do
+                        ' Find which value was asked for by the request number the probe uses.
+                        Dim id As Integer = data(17)
+                        Dim reply As Byte() = Nothing
+                        Select Case id
+                            Case 101 : reply = PrintHealth.SnmpAnswer(id, PrintHealth.OidDescription, &H4, Text.Encoding.ASCII.GetBytes("Stand-in LaserJet 4000"))
+                            Case 102 : reply = PrintHealth.SnmpAnswer(id, PrintHealth.OidDeviceStatus, &H2, New Byte() {3})
+                            Case 103 : reply = PrintHealth.SnmpAnswer(id, PrintHealth.OidPrinterStatus, &H2, New Byte() {3})
+                            Case 104 : reply = PrintHealth.SnmpAnswer(id, PrintHealth.OidErrorState, &H4, flags)
+                            Case 105 : reply = PrintHealth.SnmpAnswer(id, PrintHealth.OidDisplay, &H4, Text.Encoding.ASCII.GetBytes("LOAD TRAY 2" & vbCrLf))
+                        End Select
+                        If reply IsNot Nothing Then status.Send(reply, reply.Length, from)
+                    Catch
+                    End Try
+                Loop
+            End Sub)
+        responder.IsBackground = True
+        responder.Start()
+        Try
+            PrinterProbe.SnmpPort = statusPort
+
+            ' Request numbers sit where the stand-in looks for them.
+            CheckEq(CInt(PrintHealth.SnmpGet("public", 104, PrintHealth.OidErrorState)(17)), 104, "probe: the stand-in reads the request number from the right place")
+
+            Dim a As PrinterAnswer = PrinterProbe.Ask("127.0.0.1", printPort, 2000, 1500)
+            Check(a.Reachable, "probe: the printing port takes a connection")
+            Check(a.Answered, "probe: the printer answers the status question")
+            CheckEq(a.Description, "Stand-in LaserJet 4000", "probe: what it calls itself")
+            CheckEq(String.Join(";", a.Problems), "out of paper", "probe: it says it is out of paper")
+            CheckEq(a.Display, "LOAD TRAY 2", "probe: what its screen shows, tidied")
+            CheckEq(a.PrinterState, 3, "probe: printer state")
+            CheckEq(a.DeviceState, 3, "probe: device state")
+            CheckEq(PrinterProbe.ReasonSentence(a), "The printer says: out of paper. Its screen shows: LOAD TRAY 2.", "probe: the reason in one sentence")
+
+            flags = New Byte() {&H0, &H0}
+            a = PrinterProbe.Ask("127.0.0.1", printPort, 2000, 1500)
+            CheckEq(a.Problems.Count, 0, "probe: no flags, no problems")
+            CheckEq(PrinterProbe.ReasonSentence(a), "The printer itself reports no paper, toner or door problem.", "probe: ready, in one sentence")
+
+            ' The printing port is closed but the printer still answers status.
+            printing.Stop()
+            a = PrinterProbe.Ask("127.0.0.1", printPort, 2000, 1500)
+            Check(Not a.Reachable AndAlso a.Answered, "probe: on the network but not taking print jobs")
+            Check(a.ConnectProblem.Length > 0, "probe: with a reason for the connection")
+            Check(PrinterProbe.ReasonSentence(a).StartsWith("The printer is on the network but is not accepting print jobs"), "probe: said in one sentence")
+
+            ' Nothing answers at all.
+            answering = False
+            Dim watch As Diagnostics.Stopwatch = Diagnostics.Stopwatch.StartNew()
+            a = PrinterProbe.Ask("127.0.0.1", printPort, 1500, 700)
+            Check(Not a.Reachable AndAlso Not a.Answered, "probe: nothing answers")
+            Check(watch.ElapsedMilliseconds < 4000, "probe: and that is found out within a few seconds (" & watch.ElapsedMilliseconds.ToString() & " ms)")
+            ' This machine is on, so the closed port turns the connection away at once: something is there, but it takes no print jobs.
+            Check(a.Refused, "probe: a closed port on a machine that is switched on is 'refused', not 'nothing there'")
+            Check(PrinterProbe.ReasonSentence(a).StartsWith("Something is switched on at that address but does not take print jobs"), "probe: said plainly")
+            Dim silent As New PrinterAnswer() With {.Host = "192.0.2.50", .Port = 9100, .ConnectProblem = "It did not answer within 4 seconds."}
+            Check(PrinterProbe.ReasonSentence(silent).StartsWith("Nothing answers at that address at all"), "probe: silence is said plainly too")
+            Dim refusedFacts As HealthFacts = Facts()
+            refusedFacts.Printer = a
+            Check(PrintHealth.Evaluate(refusedFacts).First(Function(x) x.Level = HealthLevel.Problem).Fix.Contains("address may have changed"), "probe: and the advice for a refused connection is about the address")
+
+            a = PrinterProbe.Ask("", 9100)
+            Check(Not a.Reachable AndAlso a.ConnectProblem = "No address has been set.", "probe: no address")
+            a = PrinterProbe.Ask("no-such-printer.invalid", 9100, 1500, 500)
+            Check(Not a.Reachable AndAlso Not a.Answered, "probe: a name that does not exist")
+            CheckEq(PrinterProbe.ReasonSentence(Nothing), "", "probe: no answer object, no sentence")
+        Finally
+            stopNow = True
+            PrinterProbe.SnmpPort = keepPort
+            Try
+                printing.Stop()
+            Catch
+            End Try
+            responder.Join(1000)
+            status.Close()
+        End Try
+
+        ' The stuck-job time travels with the PC's settings and the unattended setup.
+        Dim s As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.5", .StuckClearMinutes = 45}
+        Dim other As New AppSettings()
+        CheckEq(other.StuckClearMinutes, 30, "stuck time: 30 minutes unless changed")
+        Check(PcSettings.Apply(PcSettings.Format(s, DateTime.UtcNow), other), "stuck time: shared with the PC")
+        CheckEq(other.StuckClearMinutes, 45, "stuck time: taken by the next person")
+        other.StuckClearMinutes = 30
+        PcSettings.Apply("target_mode=ip" & vbLf & "target_host=192.0.2.5" & vbLf & "stuck_clear_minutes=-4", other)
+        CheckEq(other.StuckClearMinutes, 30, "stuck time: a negative value in the file is ignored")
+        Using store As New Store(IO.Path.Combine(_tmp, "stucktime.db"))
+            s.StuckClearMinutes = 0
+            store.SaveSettings(s)
+            CheckEq(store.LoadSettings().StuckClearMinutes, 0, "stuck time: 'never' is kept")
+        End Using
+        Dim o As SetupOptions = SetupOptions.Parse({"/install", "/clearstuck:5"})
+        CheckEq(o.Errors.Count, 0, "stuck time: /clearstuck:5 is accepted")
+        o.ApplyTo(other)
+        CheckEq(other.StuckClearMinutes, 5, "stuck time: and applied")
+        Check(SetupOptions.Parse({"/install", "/clearstuck:soon"}).Errors.Count = 1, "stuck time: /clearstuck:soon is refused")
+        Check(SetupOptions.Parse({"/install", "/clearstuck:99999"}).Errors.Count = 1, "stuck time: more than a day is refused")
     End Sub
 
     Private Sub TestStoreSettings()

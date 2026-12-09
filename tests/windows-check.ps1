@@ -295,9 +295,84 @@ if ($madePrinter) {
         Remove-LocalUser -Name $second -ErrorAction SilentlyContinue
     }
 
+    Step "1i. Jobs printed while nobody's PrintBill was running go through once it is"
+    Expect ((RunningCopies).Count -eq 0) "no PrintBill is running"
+    Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), '"Billing Printer"', "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to the Billing Printer did not finish" }
+    Start-Sleep -Seconds 30
+    ShowQueue 'Billing Printer'
+    Expect (@(Get-PrintJob -PrinterName 'Billing Printer' -ErrorAction SilentlyContinue).Count -eq 1) "the job waits in the Billing Printer queue"
+    $activity = Join-Path $dataDir 'activity-log.txt'
+    Remove-Item $activity -Force -ErrorAction SilentlyContinue
+    $started = Get-Date
+    Start-Process -FilePath $installed -ArgumentList '/startup'
+    $arrived = WaitHeld 1 240
+    $took = [int]((Get-Date) - $started).TotalSeconds
+    ShowQueue 'Billing Printer'
+    Get-Content $activity -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+    Expect $arrived "the waiting job reached PrintBill by itself after it started ($took s)"
+    Expect (Select-String -Path $activity -SimpleMatch 'Received: "PrintBill check' -Quiet) "and PrintBill's activity record says so"
+    & $installed /stop
+    foreach ($i in 1..40) { if ((RunningCopies).Count -eq 0) { break }; Start-Sleep -Milliseconds 500 }
+    Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
     Start-Process -FilePath $installed -ArgumentList '/startup'
     Start-Sleep -Seconds 4
     Expect ((RunningCopies).Count -eq 1) "PrintBill is running again for the first person"
+
+    Step "1j. Check Printing: what PrintBill finds on this PC"
+    function HealthReport($name) {
+        $out = Join-Path $env:TEMP $name
+        $p = Start-Process -FilePath $Harness -ArgumentList @('healthreport', (Join-Path $env:TEMP 'unused.db'), "`"$out`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "FAILED: the printing check did not finish" }
+        Get-Content $out | ForEach-Object { Write-Host "    $_" }
+        return $out
+    }
+    $report = HealthReport 'printbill-health-1.txt'
+    Expect (Select-String -Path $report -SimpleMatch '[OK] PrintBill is running and receiving print jobs' -Quiet) "PrintBill is found running"
+    Expect (Select-String -Path $report -SimpleMatch '[OK] "Billing Printer" is ready' -Quiet) "the Billing Printer is found ready, pointing at PrintBill"
+    Expect (Select-String -Path $report -SimpleMatch '[PROBLEM] The printer at 192.0.2.50 does not answer' -Quiet) "the stand-in printer, which does not exist, is reported as not answering"
+    Expect (-not (Select-String -Path $report -SimpleMatch 'only on this PC' -Quiet)) "and the PC is seen as set up for everyone"
+    & $installed /check
+    Start-Sleep -Seconds 8
+    $copies = RunningCopies
+    Expect ($copies.Count -eq 1) "PrintBill.exe /check leaves one copy running"
+    Write-Host "    window: $($copies[0].MainWindowTitle)"
+
+    Step "1k. A job the printer never takes is noticed, explained and removed"
+    $code = Run $Exe @('/install', "`"/windowsprinter:$office`"", '/clearstuck:1') 240
+    Get-Content $log | ForEach-Object { Write-Host "    $_" }
+    Expect ($code -eq 0) "setup switched to printing through the Windows printer (got $code)"
+    Expect (Select-String -Path $log -SimpleMatch 'Stuck jobs: removed after 1 minute' -Quiet) "with stuck jobs removed after one minute"
+    Start-Sleep -Seconds 3
+    $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), "`"$office`"", "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to the office printer did not finish" }
+    Expect (@(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue).Count -eq 1) "a job is waiting for the printer that does not exist"
+    $noticed = $false
+    foreach ($i in 1..48) {
+        if (Select-String -Path $activity -SimpleMatch "Stuck in `"$office`"" -Quiet -ErrorAction SilentlyContinue) { $noticed = $true; break }
+        if ($i % 6 -eq 0) { ShowQueue $office }
+        Start-Sleep -Seconds 5
+    }
+    $midReport = HealthReport 'printbill-health-2.txt'
+    $removed = $false
+    foreach ($i in 1..36) {
+        if ((Select-String -Path $activity -SimpleMatch 'Removed "PrintBill check' -Quiet -ErrorAction SilentlyContinue) -and @(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue).Count -eq 0) { $removed = $true; break }
+        Start-Sleep -Seconds 5
+    }
+    ShowQueue $office
+    Get-Content $activity -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+    Expect $noticed "PrintBill noticed the stuck job and recorded why"
+    Expect $removed "and removed it from the queue after the set time"
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is still running"
+    # Back to the setup the following checks expect.
+    $code = Run $Exe @('/install', "`"/realprinter:$office`"", '/clearstuck:30') 240
+    Expect ($code -eq 0) "setup put back (got $code)"
+    Start-Sleep -Seconds 3
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is running"
 }
 
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }

@@ -20,6 +20,8 @@ Public NotInheritable Class InstanceSignal
 
     Public Const CommandShowLog As String = "log"
     Public Const CommandStop As String = "stop"
+    ''' <summary>Open the Check Printing window.</summary>
+    Public Const CommandCheck As String = "check"
 
     Private Const LockName As String = "PrintBill.SingleInstance"
 

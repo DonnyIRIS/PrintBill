@@ -17,6 +17,7 @@ Imports System.Windows.Forms
 '''   PrintBill.exe /updated   used by the self-update: starts quietly once the previous version has closed
 '''   PrintBill.exe /selftest  used by the self-update: checks this copy can start and open the database, then exits
 '''   PrintBill.exe /seed      started by Windows at sign-in on a PC set up for everyone: gives PrintBill to a person who has none yet
+'''   PrintBill.exe /check     starts PrintBill (if needed) and opens Check Printing
 ''' </summary>
 Public Module Program
 
@@ -70,6 +71,7 @@ Public Module Program
             Return
         End If
 
+        Dim openCheck As Boolean = args.Any(Function(a) String.Equals(a, "/check", StringComparison.OrdinalIgnoreCase))
         Dim afterUpdate As Boolean = args.Any(Function(a) String.Equals(a, "/updated", StringComparison.OrdinalIgnoreCase))
         Dim quietStart As Boolean = afterUpdate OrElse args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
 
@@ -81,7 +83,8 @@ Public Module Program
 
         ' Already running? Hand over to that copy: it opens the Print Log.
         ' (After an update the previous version is still closing; that is waited for below instead.)
-        If Not afterUpdate AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog)) Then Return
+        Dim hello As String = If(openCheck, InstanceSignal.CommandCheck, If(quietStart, "", InstanceSignal.CommandShowLog))
+        If Not afterUpdate AndAlso InstanceSignal.Send(hello) Then Return
 
         Dim createdNew As Boolean
         Dim instanceLock As Mutex = InstanceSignal.TakeLock(createdNew)
@@ -96,7 +99,7 @@ Public Module Program
         End If
         Using instanceLock
             ' Another copy holds the lock but did not answer at once: it may be busy or still starting, so ask once more, patiently.
-            If Not createdNew AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog), 3000) Then Return
+            If Not createdNew AndAlso InstanceSignal.Send(hello, 3000) Then Return
             If Not createdNew Then
                 ' A quiet start (sign-in, after an update) that finds another copy has nothing to tell anybody.
                 If Not quietStart Then
@@ -115,7 +118,7 @@ Public Module Program
 
             Dim context As TrayContext
             Try
-                context = New TrayContext(Not quietStart, afterUpdate)
+                context = New TrayContext(Not quietStart AndAlso Not openCheck, afterUpdate, openCheck)
             Catch ex As Exception
                 MessageBox.Show("PrintBill could not start: " & ex.Message, "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Error)
                 Return

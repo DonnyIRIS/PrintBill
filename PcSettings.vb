@@ -32,6 +32,7 @@ Public Module PcSettings
         sb.AppendLine("target_printer=" & OneLine(s.TargetPrinter))
         sb.AppendLine("price_bw=" & Pricing.ClampPrice(s.PriceBw).ToString(CultureInfo.InvariantCulture))
         sb.AppendLine("price_color=" & Pricing.ClampPrice(s.PriceColor).ToString(CultureInfo.InvariantCulture))
+        sb.AppendLine("stuck_clear_minutes=" & Math.Max(0, Math.Min(AppSettings.MaxStuckClearMinutes, s.StuckClearMinutes)).ToString(CultureInfo.InvariantCulture))
 
         Return sb.ToString()
     End Function
@@ -68,6 +69,11 @@ Public Module PcSettings
         If queue.Length > 0 Then s.BillingQueueName = queue
         s.PriceBw = PriceOr(map, "price_bw", s.PriceBw)
         s.PriceColor = PriceOr(map, "price_color", s.PriceColor)
+        Dim minutes As Integer
+        If Integer.TryParse(Value(map, "stuck_clear_minutes"), NumberStyles.Integer, CultureInfo.InvariantCulture, minutes) AndAlso
+           minutes >= 0 AndAlso minutes <= AppSettings.MaxStuckClearMinutes Then
+            s.StuckClearMinutes = minutes
+        End If
 
         Dim stamp As DateTime = SavedAt(text)
         If stamp > s.SavedAtUtc Then s.SavedAtUtc = stamp

@@ -4,6 +4,7 @@ Option Explicit On
 Imports System
 Imports System.Collections.Generic
 Imports System.IO
+Imports System.Linq
 Imports System.Windows.Forms
 
 ''' <summary>
@@ -34,6 +35,23 @@ Public Class TrayContext
     Private _currentFirstRun As FirstRunForm
     ''' <summary>True once the "which printer?" question has been shown in this session (it is not repeated for every job).</summary>
     Private _firstRunOffered As Boolean
+
+    ' Printing check and stuck jobs
+    Private ReadOnly _watchTimer As New Timer()
+    Private ReadOnly _stuck As New PrintHealth.StuckTracker() With {.AfterSeconds = 60}
+    ''' <summary>True while a background thread is reading the print queues.</summary>
+    Private _watchBusy As Boolean
+    Private _healthForm As HealthForm
+    Private _lastJobReceived As DateTime?
+    Private _lastReceiveProblem As String = ""
+    ''' <summary>Windows' number for the job just sent through a Windows printer; 0 when the last send was straight to an address.</summary>
+    Private _lastSentJobId As Integer
+    ''' <summary>Jobs sent through a Windows printer ("printer|job number") and the print log record each was billed on.</summary>
+    Private ReadOnly _sent As New Dictionary(Of String, Long)(StringComparer.OrdinalIgnoreCase)
+    ''' <summary>Stuck jobs the person has been told about, and Billing Printer jobs Windows was told to send again (with when).</summary>
+    Private ReadOnly _told As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+    Private ReadOnly _nudged As New Dictionary(Of String, DateTime)(StringComparer.OrdinalIgnoreCase)
+    Private Const WatchEveryMs As Integer = 20000
     ''' <summary>The shared settings file's write time when this copy last read it.</summary>
     Private _pcSettingsSeen As DateTime
 
@@ -53,7 +71,8 @@ Public Class TrayContext
 
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
     ''' <param name="justUpdated">True when this copy was started by the self-update, in place of the previous version.</param>
-    Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False)
+    ''' <param name="openCheck">True to open Check Printing straight away (PrintBill.exe /check).</param>
+    Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False, Optional openCheck As Boolean = False)
         Directory.CreateDirectory(AppPaths.DataDir)
         _store = New Store(AppPaths.DatabasePath)
         _settings = SettingsIo.Load(_store)
@@ -75,6 +94,7 @@ Public Class TrayContext
                                                          If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.ShowMonthlyReport()
                                                      End Sub)
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
+        menu.Items.Add("&Check Printing…", Nothing, Sub() ShowHealth())
         menu.Items.Add("&Update Now", Nothing, Sub() UpdateNow())
         menu.Items.Add(New ToolStripSeparator())
         menu.Items.Add("S&top PrintBill…", Nothing, Sub() ExitRequested())
@@ -90,6 +110,7 @@ Public Class TrayContext
         ' A later launch (desktop icon, Start Menu) asks this copy to open the Print Log.
         _signal = New InstanceSignal(Sub(command)
                                          If command = InstanceSignal.CommandShowLog Then Post(Sub() ShowLog())
+                                         If command = InstanceSignal.CommandCheck Then Post(Sub() ShowHealth())
                                          ' PrintBill.exe /stop: shut down without asking (held jobs stay held).
                                          If command = InstanceSignal.CommandStop Then Post(Sub() ExitNow())
                                      End Sub)
@@ -101,6 +122,13 @@ Public Class TrayContext
 
         StartListener(False)
         UpdateTray()
+
+        ActivityLog.Add("PrintBill " & Updater.CurrentVersion.ToString(3) & " started for " & Environment.UserName & ". " &
+                        If(_listener IsNot Nothing, "Receiving on port " & _settings.ListenPort.ToString(), "NOT receiving: " & _listenerProblem) & ". Prints on: " &
+                        If(_settings.IsConfigured, _settings.TargetDescription, "(no printer chosen)") & ".")
+        _watchTimer.Interval = WatchEveryMs
+        AddHandler _watchTimer.Tick, Sub() OnWatchTimer()
+        _watchTimer.Start()
 
         ' If the port was busy, keep trying quietly until it frees up.
         _retryTimer.Interval = 10000
@@ -120,6 +148,7 @@ Public Class TrayContext
             If openLog Then Post(Sub() ShowLog())
             If _waiting.Count > 0 Then Post(Sub() ShowNextPrompt())
         End If
+        If openCheck Then Post(Sub() ShowHealth())
     End Sub
 
     ''' <summary>Runs something on the UI thread, a moment from now.</summary>
@@ -150,12 +179,17 @@ Public Class TrayContext
         Dim l As New PortListener(_settings.ListenPort, _hold)
         l.Probe = Function() Spooler.ProbeJob(queueName)
         AddHandler l.JobReceived, Sub(job) Post(Sub() OnJobReceived(job))
-        AddHandler l.ReceiveFailed, Sub(message) Post(Sub() Balloon(message, ToolTipIcon.Warning))
+        AddHandler l.ReceiveFailed, Sub(message) Post(Sub()
+                                                          _lastReceiveProblem = message & " (" & DateTime.Now.ToString("h:mm tt") & ")"
+                                                          ActivityLog.Add("Receive failed: " & message)
+                                                          Balloon(message, ToolTipIcon.Warning)
+                                                      End Sub)
         Try
             l.Start()
             _listener = l
         Catch ex As Exception
             _listenerProblem = ex.Message
+            If Not quiet Then ActivityLog.Add("Cannot receive print jobs: " & ex.Message)
             If Not quiet Then
                 Balloon("PrintBill cannot receive print jobs: " & ex.Message & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
             End If
@@ -204,6 +238,8 @@ Public Class TrayContext
     End Sub
 
     Private Sub OnJobReceived(job As HeldJob)
+        _lastJobReceived = DateTime.Now
+        ActivityLog.Add("Received: """ & job.DisplayName & """, " & job.Bytes.ToString("N0") & " bytes" & If(String.IsNullOrWhiteSpace(job.Owner), "", ", printed by " & job.Owner) & ".")
         WriteJobInfo(job)
         If _settings.KeepSample Then
             Try
@@ -313,12 +349,195 @@ Public Class TrayContext
         If Not s.IsConfigured Then
             Throw New IOException("PrintBill has not been told which printer to release to yet. Open Settings from the PrintBill icon near the clock and choose it.")
         End If
-        If s.TargetMode = AppSettings.ModePrinter Then
-            Spooler.SendRaw(s.TargetPrinter, job.DataPath, job.DisplayName, progress)
+        Try
+            If s.TargetMode = AppSettings.ModePrinter Then
+                _lastSentJobId = Spooler.SendRawJob(s.TargetPrinter, job.DataPath, job.DisplayName, progress)
+            Else
+                _lastSentJobId = 0
+                Forwarder.SendToIp(s.TargetHost, s.TargetPort, job.DataPath, progress)
+            End If
+            ActivityLog.Add("Sent to the printer: """ & job.DisplayName & """ -> " & s.TargetDescription & ".")
+        Catch ex As IOException
+            ' Ask the printer itself why, so the person is told "out of paper" and not just "could not send".
+            Dim why As String = ""
+            If s.TargetMode = AppSettings.ModeIp Then
+                Try
+                    why = PrinterProbe.ReasonSentence(PrinterProbe.Ask(s.TargetHost, s.TargetPort, 2500, 1200))
+                Catch
+                End Try
+            End If
+            ActivityLog.Add("Send FAILED: """ & job.DisplayName & """ -> " & s.TargetDescription & ": " & ex.Message & If(why.Length > 0, " " & why, ""))
+            If why.Length = 0 Then Throw
+            Throw New IOException(ex.Message & " " & why, ex)
+        End Try
+    End Sub
+
+    ' ------------------------------------------------- printing check, stuck jobs
+
+    ''' <summary>Gathers the facts for the printing check. Runs on a background thread.</summary>
+    Private Function GatherHealth() As HealthFacts
+        Dim l As PortListener = _listener
+        Return HealthCheck.Gather(_settings, l IsNot Nothing AndAlso l.IsRunning, _listenerProblem, _lastJobReceived, _lastReceiveProblem)
+    End Function
+
+    Private Sub ShowHealth()
+        If _exiting Then Return
+        If _healthForm Is Nothing OrElse _healthForm.IsDisposed Then
+            _healthForm = New HealthForm(AddressOf GatherHealth, AddressOf ClearStuckNow)
+            _healthForm.Show()
         Else
-            Forwarder.SendToIp(s.TargetHost, s.TargetPort, job.DataPath, progress)
+            _healthForm.StartCheck()
+        End If
+        _healthForm.TopMost = True
+        _healthForm.TopMost = False
+        _healthForm.Activate()
+    End Sub
+
+    ''' <summary>The print queues PrintBill looks after: the Billing Printer, and the real printer's when jobs go through its Windows entry.</summary>
+    Private Shared Function WatchedQueues(s As AppSettings) As List(Of QueueState)
+        Dim queues As New List(Of QueueState)()
+        queues.Add(Spooler.GetQueue(s.BillingQueueName))
+        If s.IsConfigured AndAlso s.TargetMode = AppSettings.ModePrinter Then queues.Add(Spooler.GetQueue(s.TargetPrinter))
+        Return queues
+    End Function
+
+    Private Sub OnWatchTimer()
+        If _exiting OrElse _watchBusy Then Return
+        _watchBusy = True
+        Dim s As AppSettings = _settings
+        ' A printer on another computer can take seconds to answer; never on the UI thread.
+        Threading.ThreadPool.QueueUserWorkItem(
+            Sub(state As Object)
+                Dim queues As List(Of QueueState)
+                Try
+                    queues = WatchedQueues(s)
+                Catch
+                    queues = New List(Of QueueState)()
+                End Try
+                Post(Sub() OnQueuesLooked(queues, s))
+            End Sub)
+    End Sub
+
+    ''' <summary>
+    ''' Decides what to do about jobs that have been in trouble for a while: Windows is first told to send a
+    ''' Billing Printer job again, the person is told once what is stuck and why, and a job stuck for longer
+    ''' than the setting allows is removed.
+    ''' </summary>
+    Private Sub OnQueuesLooked(queues As List(Of QueueState), s As AppSettings)
+        _watchBusy = False
+        If _exiting Then Return
+        Dim now As DateTime = DateTime.Now
+        Dim receiving As Boolean = _listener IsNot Nothing AndAlso _listener.IsRunning
+        Dim tell As New List(Of StuckJob)()
+        Dim overdue As New List(Of StuckJob)()
+        Dim current As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        For Each queue In queues
+            Dim isBilling As Boolean = String.Equals(queue.Name, s.BillingQueueName, StringComparison.OrdinalIgnoreCase)
+            For Each stuckJob In _stuck.Observe(queue, now)
+                Dim key As String = SentKey(stuckJob.Queue, stuckJob.Job.JobId)
+                current.Add(key)
+                If isBilling AndAlso receiving AndAlso Not _nudged.ContainsKey(key) Then
+                    ' PrintBill is listening, so the first thing to try is having Windows send it again.
+                    Dim problem As String = ""
+                    Dim restarted As Boolean = Spooler.RestartJob(stuckJob.Queue, stuckJob.Job.JobId, problem)
+                    _nudged(key) = now
+                    ActivityLog.Add("Stuck in """ & stuckJob.Queue & """: """ & stuckJob.Job.Document & """ (" & String.Join("; ", stuckJob.Reasons) & "). " &
+                                    If(restarted, "Windows was told to send it again.", "Windows would not send it again: " & problem & "."))
+                    If restarted Then Continue For
+                End If
+                If isBilling AndAlso receiving AndAlso _nudged.ContainsKey(key) AndAlso (now - _nudged(key)).TotalSeconds < 45 Then Continue For
+                If _told.Add(key) Then tell.Add(stuckJob)
+                If s.StuckClearMinutes > 0 AndAlso (now - stuckJob.Since).TotalMinutes >= s.StuckClearMinutes Then overdue.Add(stuckJob)
+            Next
+        Next
+        _told.RemoveWhere(Function(k) Not current.Contains(k))
+        For Each gone In _nudged.Keys.Where(Function(k) Not current.Contains(k)).ToList()
+            _nudged.Remove(gone)
+        Next
+
+        For Each stuckJob In tell
+            If Not _nudged.ContainsKey(SentKey(stuckJob.Queue, stuckJob.Job.JobId)) Then
+                ActivityLog.Add("Stuck in """ & stuckJob.Queue & """: """ & stuckJob.Job.Document & """ (" & String.Join("; ", stuckJob.Reasons) & ").")
+            End If
+        Next
+        If overdue.Count > 0 Then
+            Dim done As String = RemoveJobs(overdue, "it was stuck for " & PrintHealth.CountOf(s.StuckClearMinutes, "minute"))
+            Balloon(done, ToolTipIcon.Warning)
+        End If
+        Dim fresh As List(Of StuckJob) = tell.Where(Function(x) Not overdue.Contains(x)).ToList()
+        If fresh.Count > 0 Then
+            Dim first As StuckJob = fresh(0)
+            Dim name As String = If(String.IsNullOrWhiteSpace(first.Job.Document), "A document", """" & first.Job.Document & """")
+            Balloon(name & If(fresh.Count > 1, " and " & PrintHealth.CountOf(fresh.Count - 1, "other"), "") & " did not print: " & first.Reasons(0) & ". " &
+                    "Right-click the PrintBill icon and choose Check Printing to see why and to clear it.", ToolTipIcon.Warning)
+            ' Open the check by itself unless the person is in the middle of answering something.
+            If Not _prompting AndAlso Not _settingsOpen Then ShowHealth()
         End If
     End Sub
+
+    Private Shared Function SentKey(printerName As String, jobId As Integer) As String
+        Return printerName & "|" & jobId.ToString()
+    End Function
+
+    ''' <summary>Removes every job that is in trouble right now. Called from the Check Printing window; returns what was done.</summary>
+    Private Function ClearStuckNow() As String
+        Dim stuckJobs As New List(Of StuckJob)()
+        For Each queue In WatchedQueues(_settings)
+            For Each job In PrintHealth.JobsInTrouble(queue)
+                stuckJobs.Add(New StuckJob() With {.Queue = queue.Name, .Job = job, .Since = DateTime.Now})
+            Next
+        Next
+        If stuckJobs.Count = 0 Then Return "There is nothing stuck any more."
+        Return RemoveJobs(stuckJobs, "it was cleared from Check Printing")
+    End Function
+
+    ''' <summary>
+    ''' Removes jobs from their queues. A job PrintBill had sent on to the real printer was already billed,
+    ''' so its record is taken off the print log. Returns what was done, in sentences.
+    ''' </summary>
+    Private Function RemoveJobs(jobs As List(Of StuckJob), reason As String) As String
+        Dim removed As New List(Of String)()
+        Dim failed As New List(Of String)()
+        Dim unbilled As New List(Of String)()
+        Dim records As List(Of JobRecord) = Nothing
+        For Each stuckJob In jobs
+            Dim name As String = If(String.IsNullOrWhiteSpace(stuckJob.Job.Document), "(untitled document)", stuckJob.Job.Document)
+            Dim problem As String = ""
+            If Not Spooler.DeleteJob(stuckJob.Queue, stuckJob.Job.JobId, problem) Then
+                failed.Add("""" & name & """: " & problem)
+                ActivityLog.Add("Could not remove """ & name & """ from """ & stuckJob.Queue & """: " & problem)
+                Continue For
+            End If
+            removed.Add("""" & name & """")
+            ActivityLog.Add("Removed """ & name & """ from """ & stuckJob.Queue & """ because " & reason & ".")
+            Dim recordId As Long
+            Dim key As String = SentKey(stuckJob.Queue, stuckJob.Job.JobId)
+            If _sent.TryGetValue(key, recordId) Then
+                _sent.Remove(key)
+                Try
+                    If records Is Nothing Then records = _store.GetJobs(Nothing, Nothing, "")
+                    Dim record As JobRecord = records.FirstOrDefault(Function(x) x.Id = recordId)
+                    _store.DeleteJob(recordId)
+                    If record IsNot Nothing Then
+                        unbilled.Add("""" & name & """ (billing number " & record.BillingNumber & ", " & Ui.Money(record.Total) & ")")
+                        ActivityLog.Add("Taken off the print log: """ & name & """, billing number " & record.BillingNumber & ", " & Ui.Money(record.Total) & ".")
+                    End If
+                Catch ex As Exception
+                    failed.Add("""" & name & """ was removed, but its charge could not be taken off the print log (" & ex.Message & ")")
+                End Try
+            End If
+        Next
+        If unbilled.Count > 0 AndAlso _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.Reload()
+
+        Dim parts As New List(Of String)()
+        If removed.Count > 0 Then
+            parts.Add(If(removed.Count = 1, removed(0) & " was", PrintHealth.CountOf(removed.Count, "job") & " were") & " removed from the print queue because " & reason &
+                      ". Print " & If(removed.Count = 1, "it", "them") & " again if still needed.")
+        End If
+        If unbilled.Count > 0 Then parts.Add("Taken off the print log, so nobody is billed for it: " & String.Join(", ", unbilled) & ".")
+        If failed.Count > 0 Then parts.Add("Could not be removed: " & String.Join("; ", failed) & ".")
+        Return String.Join(Environment.NewLine & Environment.NewLine, parts)
+    End Function
 
     Private Sub LogJob(job As HeldJob, billingNumber As String, pages As Integer, isColor As Boolean)
         Dim price As Decimal = Pricing.PriceFor(_settings, billingNumber, isColor)
@@ -334,7 +553,14 @@ Public Class TrayContext
             .PricePerPage = price,
             .Total = Pricing.Total(pages, price)}
         Try
-            _store.AddJob(record)
+            Dim recordId As Long = _store.AddJob(record)
+            ' Remember which Windows job this charge belongs to, so the charge can be undone if that job never prints.
+            If _lastSentJobId <> 0 AndAlso _settings.TargetMode = AppSettings.ModePrinter Then
+                _sent(SentKey(_settings.TargetPrinter, _lastSentJobId)) = recordId
+                If _sent.Count > 500 Then _sent.Remove(_sent.Keys.First())
+            End If
+            _lastSentJobId = 0
+            ActivityLog.Add("Logged: """ & record.Document & """, billing number " & billingNumber & ", " & pages.ToString() & If(isColor, " color", " B&W") & " pages, " & Ui.Money(record.Total) & ".")
         Catch ex As Exception
             Ui.Warn(Nothing, "The document was printed, but it could not be written to the print log:" & Environment.NewLine & ex.Message & Environment.NewLine & Environment.NewLine &
                     "Please note it down: billing number " & billingNumber & ", " & pages.ToString() & If(isColor, " color", " B&W") & " pages, " & Ui.Money(record.Total) & ".")
@@ -676,6 +902,7 @@ Public Class TrayContext
         _exiting = True
         _retryTimer.Stop()
         _updateTimer.Stop()
+        _watchTimer.Stop()
         StopListener()
         If _signal IsNot Nothing Then
             ' Stop answering later launches, so a restart does not talk to this closing copy.
@@ -702,6 +929,7 @@ Public Class TrayContext
         End If
 
         If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.Close()
+        If _healthForm IsNot Nothing AndAlso Not _healthForm.IsDisposed Then _healthForm.Close()
         _tray.Visible = False
         ExitThread()
     End Sub
@@ -710,6 +938,7 @@ Public Class TrayContext
         If disposing Then
             StopListener()
             _retryTimer.Dispose()
+            _watchTimer.Dispose()
             _updateTimer.Dispose()
             If _signal IsNot Nothing Then _signal.Dispose()
             _tray.Dispose()

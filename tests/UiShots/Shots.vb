@@ -118,6 +118,51 @@ Public Module Shots
                     Application.Run(first)
                     Console.WriteLine("RESULT " & first.DialogResult.ToString() & " more=" & first.MoreSettingsRequested.ToString() &
                                       If(first.Result Is Nothing, "", " target=" & first.Result.TargetDescription))
+                Case "health", "health-bad", "health-printer"
+                    ' The Check Printing window with made-up findings: all well, the office's stuck jobs, a printer out of paper.
+                    Dim made As New HealthFacts() With {
+                        .Version = "1.7.16", .UserName = "Lisa Coulson", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
+                        .ListenerRunning = True, .ListenPort = 9101, .Configured = True, .TargetDescription = "192.168.1.50:9100",
+                        .BillingName = "Billing Printer", .ForEveryone = True, .LastJobReceived = New DateTime(2026, 12, 8, 15, 41, 0),
+                        .Billing = New QueueState() With {.Name = "Billing Printer", .Exists = True, .Driver = "HP Universal Printing PCL 6", .Port = "PrintBill_9101", .SpoolsWholeJobFirst = True},
+                        .BillingPort = New PortTarget() With {.IsTcpIp = True, .Host = "127.0.0.1", .Number = 9101, .IsRaw = True, .SnmpEnabled = False},
+                        .Printer = New PrinterAnswer() With {.Host = "192.168.1.50", .Port = 9100, .Reachable = True, .ConnectMs = 12, .Answered = True, .PrinterState = 3, .DeviceState = 2,
+                                                             .Description = "HP LaserJet Pro M404dn"}}
+                    If what = "health-bad" Then
+                        made.ListenerRunning = False
+                        made.ListenerProblem = "Port 9101 on this PC is already in use by another program."
+                        made.ForEveryone = False
+                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 20, .Status = PrintHealth.JobPrinting Or PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Lisa Coulson", .Submitted = New DateTime(2026, 12, 8, 15, 53, 0)})
+                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 22, .Status = PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Lisa Coulson", .Submitted = New DateTime(2026, 12, 8, 15, 54, 0)})
+                        made.Printer = New PrinterAnswer() With {.Host = "192.168.1.50", .Port = 9100, .Reachable = False, .ConnectProblem = "It did not answer within 4 seconds."}
+                    ElseIf what = "health-printer" Then
+                        made.Printer.Problems.Add("out of paper")
+                        made.Printer.Warnings.Add("toner or ink is low")
+                        made.Printer.Display = "LOAD TRAY 2 LETTER"
+                    End If
+                    Application.Run(New HealthForm(Function() made, Function() "2 jobs were removed from the print queue because it was cleared from Check Printing. Print them again if still needed."))
+                Case "healthreport"
+                    ' The real check for whoever runs this, written to a file: healthreport <db, unused> <output file>
+                    Dim reportLines As String
+                    Try
+                        Directory.CreateDirectory(AppPaths.DataDir)
+                        Using own As New Store(AppPaths.DatabasePath)
+                            Dim effective As AppSettings = SettingsIo.Load(own)
+                            Dim listening As Boolean = False
+                            Try
+                                Using probe As New Net.Sockets.TcpClient()
+                                    probe.Connect("127.0.0.1", effective.ListenPort)
+                                    listening = True
+                                End Using
+                            Catch
+                            End Try
+                            Dim gathered As HealthFacts = HealthCheck.Gather(effective, listening, "", Nothing, "")
+                            reportLines = HealthCheck.FullReport(gathered, PrintHealth.Evaluate(gathered))
+                        End Using
+                    Catch ex As Exception
+                        reportLines = "FAILED " & ex.GetType().Name & ": " & ex.Message
+                    End Try
+                    File.WriteAllText(args(2), reportLines)
                 Case "usersettings"
                     ' What PrintBill would use for whoever runs this: usersettings <db, unused> <output file>
                     Dim lines As New List(Of String)()

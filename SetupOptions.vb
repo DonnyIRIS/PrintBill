@@ -38,6 +38,8 @@ Public Class SetupOptions
     Public Property Repo As String
     Public Property UpdateAuto As Boolean?
     Public Property NoStart As Boolean
+    ''' <summary>/clearstuck: minutes after which a stuck job is removed; 0 = never.</summary>
+    Public Property StuckClearMinutes As Integer?
     ''' <summary>What is wrong with the command line, in plain words. Empty = fine.</summary>
     Public ReadOnly Property Errors As New List(Of String)()
 
@@ -82,6 +84,13 @@ Public Class SetupOptions
                     If value.Length = 0 Then o.Errors.Add("/queue needs a name") Else o.QueueName = value
                 Case "port"
                     o.ListenPort = ReadPort(o, "/port", value)
+                Case "clearstuck"
+                    Dim minutes As Integer
+                    If Integer.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, minutes) AndAlso minutes <= AppSettings.MaxStuckClearMinutes Then
+                        o.StuckClearMinutes = minutes
+                    Else
+                        o.Errors.Add("/clearstuck must be a number of minutes from 0 (never) to " & AppSettings.MaxStuckClearMinutes.ToString(CultureInfo.InvariantCulture))
+                    End If
                 Case "token"
                     o.Token = value
                 Case "repo"
@@ -161,5 +170,6 @@ Public Class SetupOptions
         If ListenPort.HasValue Then s.ListenPort = ListenPort.Value
         If Repo IsNot Nothing Then s.UpdateRepo = Repo
         If UpdateAuto.HasValue Then s.UpdateAuto = UpdateAuto.Value
+        If StuckClearMinutes.HasValue Then s.StuckClearMinutes = StuckClearMinutes.Value
     End Sub
 End Class

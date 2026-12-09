@@ -353,6 +353,7 @@ Public NotInheritable Class Installer
                 ", Color " & settings.PriceColor.ToString("0.00##", Globalization.CultureInfo.InvariantCulture))
         log.Add("Updates: " & If(settings.UpdateAuto, "automatic", "off") & " from " & settings.UpdateRepo &
                 If(settings.UpdateToken.Length > 0, " (access token saved)", " (no access token)"))
+        log.Add("Stuck jobs: " & If(settings.StuckClearMinutes > 0, "removed after " & PrintHealth.CountOf(settings.StuckClearMinutes, "minute"), "never removed automatically"))
 
         Directory.CreateDirectory(InstallDir)
         If Not IsRunningInstalledCopy Then CopyWithRetry(CurrentExe, InstalledExe)

@@ -43,6 +43,12 @@ Public Class AppSettings
     Public Property PriceColor As Decimal = 0.25D
     ''' <summary>Keep a copy of the most recent job's data for diagnostics.</summary>
     Public Property KeepSample As Boolean = False
+    ''' <summary>
+    ''' A job that has been stuck in a print queue for this many minutes is removed by PrintBill; 0 = never.
+    ''' </summary>
+    Public Property StuckClearMinutes As Integer = DefaultStuckClearMinutes
+    Public Const DefaultStuckClearMinutes As Integer = 30
+    Public Const MaxStuckClearMinutes As Integer = 1440
     ''' <summary>Install new versions from the GitHub repository by itself.</summary>
     Public Property UpdateAuto As Boolean = True
     ''' <summary>The GitHub repository (owner/name) whose releases are the new versions.</summary>
