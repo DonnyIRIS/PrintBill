@@ -437,8 +437,12 @@ Public Class TrayContext
         Dim tell As New List(Of StuckJob)()
         Dim overdue As New List(Of StuckJob)()
         Dim current As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        Dim present As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         For Each queue In queues
             Dim isBilling As Boolean = String.Equals(queue.Name, s.BillingQueueName, StringComparison.OrdinalIgnoreCase)
+            For Each job In queue.Jobs
+                present.Add(SentKey(queue.Name, job.JobId))
+            Next
             For Each stuckJob In _stuck.Observe(queue, now)
                 Dim key As String = SentKey(stuckJob.Queue, stuckJob.Job.JobId)
                 current.Add(key)
@@ -462,7 +466,8 @@ Public Class TrayContext
         Next
         _told.RemoveWhere(Function(k) Not current.Contains(k))
         _clearTried.RemoveWhere(Function(k) Not current.Contains(k))
-        For Each gone In _nudged.Keys.Where(Function(k) Not current.Contains(k)).ToList()
+        ' "Send it again" is tried once for as long as the job is in the queue, even if it looked fine for a moment in between.
+        For Each gone In _nudged.Keys.Where(Function(k) Not present.Contains(k)).ToList()
             _nudged.Remove(gone)
         Next
 

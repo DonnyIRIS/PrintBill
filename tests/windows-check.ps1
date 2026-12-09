@@ -379,7 +379,7 @@ if ($madePrinter) {
     Start-Process -FilePath $installed -ArgumentList '/startup'
     $removed = $false
     foreach ($i in 1..60) {
-        if (Select-String -Path $activity -SimpleMatch "Removed `"$billedDoc`"" -Quiet -ErrorAction SilentlyContinue) { $removed = $true; break }
+        if ((Test-Path $activity) -and (Select-String -Path $activity -SimpleMatch "Removed `"$billedDoc`"" -Quiet)) { $removed = $true; break }
         if ($i % 6 -eq 0) { ShowQueue $office }
         Start-Sleep -Seconds 5
     }
