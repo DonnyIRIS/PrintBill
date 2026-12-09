@@ -37,6 +37,7 @@ Public Module Tests
         Run("asking the printer", AddressOf TestSnmp)
         Run("printing check", AddressOf TestHealth)
         Run("asking a printer over the network", AddressOf TestPrinterProbe)
+        Run("jobs PrintBill sent on", AddressOf TestSentJobs)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
@@ -722,6 +723,47 @@ Public Module Tests
         CheckEq(other.StuckClearMinutes, 5, "stuck time: and applied")
         Check(SetupOptions.Parse({"/install", "/clearstuck:soon"}).Errors.Count = 1, "stuck time: /clearstuck:soon is refused")
         Check(SetupOptions.Parse({"/install", "/clearstuck:99999"}).Errors.Count = 1, "stuck time: more than a day is refused")
+    End Sub
+
+    Private Sub TestSentJobs()
+        Dim now As New DateTime(2026, 12, 8, 16, 0, 0)
+        Dim list As New SentJobList()
+        list.Add("Office LaserJet", 41, "Letter to client.docx", 7, now.AddMinutes(-3))
+        list.Add("Office LaserJet", 42, "Name with a" & vbTab & "tab.pdf", 8, now.AddMinutes(-2))
+        list.Add("Office LaserJet", 0, "No job number.docx", 9, now)
+        list.Add("", 43, "No printer.docx", 10, now)
+        CheckEq(list.Count, 2, "sent jobs: entries without a job number or printer are not kept")
+        Check(list.Find("office laserjet", 41, "Letter to client.docx") IsNot Nothing, "sent jobs: found by printer (any letter case), number and document")
+        CheckEq(list.Find("Office LaserJet", 41, "Letter to client.docx").RecordId, 7L, "sent jobs: with its print log record")
+        Check(list.Find("Office LaserJet", 41, "Something else.docx") Is Nothing, "sent jobs: the same number with another document is not PrintBill's job")
+        Check(list.Find("Back Office", 41, "Letter to client.docx") Is Nothing, "sent jobs: the same number on another printer is not it either")
+        Check(list.Find("Office LaserJet", 99, "Letter to client.docx") Is Nothing, "sent jobs: a job PrintBill never sent")
+
+        ' Through the file and back.
+        Dim again As SentJobList = SentJobList.Parse(list.ToText(), now)
+        CheckEq(again.Count, 2, "sent jobs: both survive a restart")
+        CheckEq(again.Find("Office LaserJet", 42, "Name with a tab.pdf").RecordId, 8L, "sent jobs: a tab in a name does not break the file")
+        CheckEq(again.Find("Office LaserJet", 41, "Letter to client.docx").SentAt, now.AddMinutes(-3), "sent jobs: the time is kept")
+
+        ' Windows reuses job numbers: the newer entry replaces the older, and old entries are dropped.
+        list.Add("Office LaserJet", 41, "A later document.docx", 12, now)
+        Check(list.Find("Office LaserJet", 41, "Letter to client.docx") Is Nothing, "sent jobs: a reused job number forgets the earlier document")
+        CheckEq(list.Find("Office LaserJet", 41, "A later document.docx").RecordId, 12L, "sent jobs: and remembers the later one")
+        Dim old As New SentJobList()
+        old.Add("Office LaserJet", 5, "Last week.docx", 1, now.AddDays(-4))
+        CheckEq(SentJobList.Parse(old.ToText(), now).Count, 0, "sent jobs: an entry from days ago is dropped on reading")
+        list.Remove(list.Find("Office LaserJet", 42, "Name with a tab.pdf"))
+        CheckEq(list.Count, 1, "sent jobs: removed once dealt with")
+
+        CheckEq(SentJobList.Parse(Nothing, now).Count, 0, "sent jobs: no file")
+        CheckEq(SentJobList.Parse("garbage" & vbLf & "1" & vbTab & "2" & vbLf & "x" & vbTab & "1" & vbTab & "1" & vbTab & "P" & vbTab & "D" & vbLf &
+                                  "7" & vbTab & "3" & vbTab & now.Ticks.ToString() & vbTab & "P" & vbTab & "Good.docx" & vbCrLf, now).Count, 1, "sent jobs: damaged lines are skipped, good ones kept")
+        Dim many As New SentJobList()
+        For i As Integer = 1 To SentJobList.MaxEntries + 50
+            many.Add("P", i, "d", i, now)
+        Next
+        CheckEq(many.Count, SentJobList.MaxEntries, "sent jobs: the list does not grow without end")
+        Check(many.Find("P", SentJobList.MaxEntries + 50, "d") IsNot Nothing AndAlso many.Find("P", 1, "d") Is Nothing, "sent jobs: the newest are the ones kept")
     End Sub
 
     Private Sub TestStoreSettings()

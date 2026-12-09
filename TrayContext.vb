@@ -46,10 +46,11 @@ Public Class TrayContext
     Private _lastReceiveProblem As String = ""
     ''' <summary>Windows' number for the job just sent through a Windows printer; 0 when the last send was straight to an address.</summary>
     Private _lastSentJobId As Integer
-    ''' <summary>Jobs sent through a Windows printer ("printer|job number") and the print log record each was billed on.</summary>
-    Private ReadOnly _sent As New Dictionary(Of String, Long)(StringComparer.OrdinalIgnoreCase)
+    ''' <summary>The jobs PrintBill itself sent through a Windows printer, with the print log record each was billed on.</summary>
+    Private _sent As New SentJobList()
     ''' <summary>Stuck jobs the person has been told about, and Billing Printer jobs Windows was told to send again (with when).</summary>
     Private ReadOnly _told As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+    Private ReadOnly _clearTried As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
     Private ReadOnly _nudged As New Dictionary(Of String, DateTime)(StringComparer.OrdinalIgnoreCase)
     Private Const WatchEveryMs As Integer = 20000
     ''' <summary>The shared settings file's write time when this copy last read it.</summary>
@@ -123,6 +124,11 @@ Public Class TrayContext
         StartListener(False)
         UpdateTray()
 
+        Try
+            If File.Exists(AppPaths.SentJobsPath) Then _sent = SentJobList.Parse(File.ReadAllText(AppPaths.SentJobsPath), DateTime.Now)
+        Catch
+            ' Without the list PrintBill simply does not remove jobs from the real printer's queue by itself.
+        End Try
         ActivityLog.Add("PrintBill " & Updater.CurrentVersion.ToString(3) & " started for " & Environment.UserName & ". " &
                         If(_listener IsNot Nothing, "Receiving on port " & _settings.ListenPort.ToString(), "NOT receiving: " & _listenerProblem) & ". Prints on: " &
                         If(_settings.IsConfigured, _settings.TargetDescription, "(no printer chosen)") & ".")
@@ -447,10 +453,15 @@ Public Class TrayContext
                 End If
                 If isBilling AndAlso receiving AndAlso _nudged.ContainsKey(key) AndAlso (now - _nudged(key)).TotalSeconds < 45 Then Continue For
                 If _told.Add(key) Then tell.Add(stuckJob)
-                If s.StuckClearMinutes > 0 AndAlso (now - stuckJob.Since).TotalMinutes >= s.StuckClearMinutes Then overdue.Add(stuckJob)
+                ' Everything in the Billing Printer's queue is on its way to PrintBill. In the real printer's queue only
+                ' the jobs PrintBill sent are its own to remove; one somebody printed straight to that printer is left alone.
+                Dim own As Boolean = isBilling OrElse _sent.Find(stuckJob.Queue, stuckJob.Job.JobId, stuckJob.Job.Document) IsNot Nothing
+                ' Removal is tried once per job: one that Windows will not let go (it belongs to somebody else) is not tried again every few seconds.
+                If own AndAlso s.StuckClearMinutes > 0 AndAlso (now - stuckJob.Since).TotalMinutes >= s.StuckClearMinutes AndAlso _clearTried.Add(key) Then overdue.Add(stuckJob)
             Next
         Next
         _told.RemoveWhere(Function(k) Not current.Contains(k))
+        _clearTried.RemoveWhere(Function(k) Not current.Contains(k))
         For Each gone In _nudged.Keys.Where(Function(k) Not current.Contains(k)).ToList()
             _nudged.Remove(gone)
         Next
@@ -473,6 +484,13 @@ Public Class TrayContext
             ' Open the check by itself unless the person is in the middle of answering something.
             If Not _prompting AndAlso Not _settingsOpen Then ShowHealth()
         End If
+    End Sub
+
+    Private Sub SaveSentJobs()
+        Try
+            File.WriteAllText(AppPaths.SentJobsPath, _sent.ToText())
+        Catch
+        End Try
     End Sub
 
     Private Shared Function SentKey(printerName As String, jobId As Integer) As String
@@ -510,10 +528,11 @@ Public Class TrayContext
             End If
             removed.Add("""" & name & """")
             ActivityLog.Add("Removed """ & name & """ from """ & stuckJob.Queue & """ because " & reason & ".")
-            Dim recordId As Long
-            Dim key As String = SentKey(stuckJob.Queue, stuckJob.Job.JobId)
-            If _sent.TryGetValue(key, recordId) Then
-                _sent.Remove(key)
+            Dim sentJob As SentJob = _sent.Find(stuckJob.Queue, stuckJob.Job.JobId, stuckJob.Job.Document)
+            If sentJob IsNot Nothing Then
+                Dim recordId As Long = sentJob.RecordId
+                _sent.Remove(sentJob)
+                SaveSentJobs()
                 Try
                     If records Is Nothing Then records = _store.GetJobs(Nothing, Nothing, "")
                     Dim record As JobRecord = records.FirstOrDefault(Function(x) x.Id = recordId)
@@ -556,8 +575,8 @@ Public Class TrayContext
             Dim recordId As Long = _store.AddJob(record)
             ' Remember which Windows job this charge belongs to, so the charge can be undone if that job never prints.
             If _lastSentJobId <> 0 AndAlso _settings.TargetMode = AppSettings.ModePrinter Then
-                _sent(SentKey(_settings.TargetPrinter, _lastSentJobId)) = recordId
-                If _sent.Count > 500 Then _sent.Remove(_sent.Keys.First())
+                _sent.Add(_settings.TargetPrinter, _lastSentJobId, record.Document, recordId, DateTime.Now)
+                SaveSentJobs()
             End If
             _lastSentJobId = 0
             ActivityLog.Add("Logged: """ & record.Document & """, billing number " & billingNumber & ", " & pages.ToString() & If(isColor, " color", " B&W") & " pages, " & Ui.Money(record.Total) & ".")
@@ -844,6 +863,7 @@ Public Class TrayContext
         If _manualUpdate Then Return True
         If _settingsOpen Then Return False
         If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then Return False
+        If _healthForm IsNot Nothing AndAlso Not _healthForm.IsDisposed Then Return False
         Return True
     End Function
 

@@ -49,6 +49,13 @@ Public NotInheritable Class AppPaths
         End Get
     End Property
 
+    ''' <summary>The jobs PrintBill sent on through a Windows printer and which print log record each belongs to.</summary>
+    Public Shared ReadOnly Property SentJobsPath As String
+        Get
+            Return Path.Combine(DataDir, "sent-jobs.txt")
+        End Get
+    End Property
+
     Public Shared ReadOnly Property LastJobInfoPath As String
         Get
             Return Path.Combine(DataDir, "last-job-info.txt")

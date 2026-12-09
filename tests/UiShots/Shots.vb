@@ -163,6 +163,33 @@ Public Module Shots
                         reportLines = "FAILED " & ex.GetType().Name & ": " & ex.Message
                     End Try
                     File.WriteAllText(args(2), reportLines)
+                Case "billsent"
+                    ' Stands in for "PrintBill billed this job and sent it on": billsent <db, unused> <output file> <printer> <job number> <document>
+                    ' Adds a print log record for whoever runs this and notes the Windows job it belongs to. PrintBill must not be running.
+                    Try
+                        Directory.CreateDirectory(AppPaths.DataDir)
+                        Dim newId As Long
+                        Using own As New Store(AppPaths.DatabasePath)
+                            newId = own.AddJob(New JobRecord() With {
+                                .PrintedAt = DateTime.Now, .UserName = Environment.UserName, .Computer = Environment.MachineName, .Printer = args(3),
+                                .Document = args(5), .BillingNumber = "1001", .Pages = 4, .IsColor = False, .PricePerPage = 0.1D, .Total = 0.4D})
+                        End Using
+                        Dim sentList As SentJobList = SentJobList.Parse(If(File.Exists(AppPaths.SentJobsPath), File.ReadAllText(AppPaths.SentJobsPath), ""), DateTime.Now)
+                        sentList.Add(args(3), Integer.Parse(args(4)), args(5), newId, DateTime.Now)
+                        File.WriteAllText(AppPaths.SentJobsPath, sentList.ToText())
+                        File.WriteAllText(args(2), "RECORD " & newId.ToString())
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                Case "countrecords"
+                    ' How many print log records whoever runs this has for a document: countrecords <db, unused> <output file> <document>
+                    Try
+                        Using own As New Store(AppPaths.DatabasePath)
+                            File.WriteAllText(args(2), "COUNT " & own.GetJobs(Nothing, Nothing, "").Where(Function(x) x.Document = args(3)).Count().ToString())
+                        End Using
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "usersettings"
                     ' What PrintBill would use for whoever runs this: usersettings <db, unused> <output file>
                     Dim lines As New List(Of String)()

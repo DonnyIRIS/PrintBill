@@ -341,33 +341,68 @@ if ($madePrinter) {
     Expect ($copies.Count -eq 1) "PrintBill.exe /check leaves one copy running"
     Write-Host "    window: $($copies[0].MainWindowTitle)"
 
-    Step "1k. A job the printer never takes is noticed, explained and removed"
-    $code = Run $Exe @('/install', "`"/windowsprinter:$office`"", '/clearstuck:1') 240
+    Step "1k. A job the printer never takes is noticed, explained and removed; a job PrintBill did not send is left alone"
+    function HarnessLine($arguments, $name) {
+        $out = Join-Path $env:TEMP $name
+        Remove-Item $out -Force -ErrorAction SilentlyContinue
+        $p = Start-Process -FilePath $Harness -ArgumentList (@($arguments[0], (Join-Path $env:TEMP 'unused.db'), "`"$out`"") + @($arguments | Select-Object -Skip 1 | ForEach-Object { "`"$_`"" })) -PassThru -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: the harness did not finish ($($arguments[0]))" }
+        return (Get-Content $out -Raw).Trim()
+    }
+    function SendTo($printer, $file) {
+        $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), "`"$printer`"", "`"$file`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to $printer did not finish" }
+    }
+    # PrintBill is switched to printing through the Windows printer and left stopped while the scene is set.
+    $code = Run $Exe @('/install', "`"/windowsprinter:$office`"", '/clearstuck:1', '/nostart') 240
     Get-Content $log | ForEach-Object { Write-Host "    $_" }
     Expect ($code -eq 0) "setup switched to printing through the Windows printer (got $code)"
     Expect (Select-String -Path $log -SimpleMatch 'Stuck jobs: removed after 1 minute' -Quiet) "with stuck jobs removed after one minute"
-    Start-Sleep -Seconds 3
-    $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), "`"$office`"", "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
-    $null = $p.Handle
-    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to the office printer did not finish" }
-    Expect (@(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue).Count -eq 1) "a job is waiting for the printer that does not exist"
-    $noticed = $false
-    foreach ($i in 1..48) {
-        if (Select-String -Path $activity -SimpleMatch "Stuck in `"$office`"" -Quiet -ErrorAction SilentlyContinue) { $noticed = $true; break }
+    Expect ((RunningCopies).Count -eq 0) "PrintBill is stopped"
+    $billedDoc = 'PrintBill check printbill-raw-sample.txt'
+    $directDoc = 'PrintBill check printbill-direct-sample.txt'
+    $direct = Join-Path $env:TEMP 'printbill-direct-sample.txt'
+    Copy-Item $sample $direct -Force
+    # First a job that PrintBill billed and sent on, then one that somebody printed straight to the printer.
+    SendTo $office $sample
+    $billedJob = @(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue)[0]
+    Expect ($billedJob -ne $null) "a job is waiting for the printer that does not exist"
+    $line = HarnessLine @('billsent', $office, "$($billedJob.Id)", $billedDoc) 'printbill-billsent.txt'
+    Write-Host "    $line"
+    Expect ($line -like 'RECORD *') "it is on the print log as billed, and noted as sent by PrintBill"
+    Expect ((HarnessLine @('countrecords', $billedDoc) 'printbill-count.txt') -eq 'COUNT 1') "one print log record for it"
+    SendTo $office $direct
+    Expect (@(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue).Count -eq 2) "a second job, printed straight to the printer, waits behind it"
+    Remove-Item $activity -Force -ErrorAction SilentlyContinue
+    Start-Process -FilePath $installed -ArgumentList '/startup'
+    $removed = $false
+    foreach ($i in 1..60) {
+        if (Select-String -Path $activity -SimpleMatch "Removed `"$billedDoc`"" -Quiet -ErrorAction SilentlyContinue) { $removed = $true; break }
         if ($i % 6 -eq 0) { ShowQueue $office }
         Start-Sleep -Seconds 5
     }
-    $midReport = HealthReport 'printbill-health-2.txt'
-    $removed = $false
-    foreach ($i in 1..36) {
-        if ((Select-String -Path $activity -SimpleMatch 'Removed "PrintBill check' -Quiet -ErrorAction SilentlyContinue) -and @(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue).Count -eq 0) { $removed = $true; break }
+    # Two more looks by PrintBill: time enough for it to remove the other job too, if it wrongly would.
+    Start-Sleep -Seconds 50
+    foreach ($i in 1..24) {
+        $waiting = @(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue)
+        if ($waiting.Count -eq 0 -or "$($waiting[0].JobStatus)" -match 'Error') { break }
         Start-Sleep -Seconds 5
     }
     ShowQueue $office
+    $null = HealthReport 'printbill-health-2.txt'
     Get-Content $activity -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
-    Expect $noticed "PrintBill noticed the stuck job and recorded why"
+    Expect (Select-String -Path $activity -SimpleMatch "Stuck in `"$office`": `"$billedDoc`"" -Quiet) "PrintBill noticed the stuck job and recorded why"
     Expect $removed "and removed it from the queue after the set time"
+    Expect (Select-String -Path $activity -SimpleMatch "Taken off the print log: `"$billedDoc`"" -Quiet) "its charge was taken off the print log"
+    Expect ((HarnessLine @('countrecords', $billedDoc) 'printbill-count.txt') -eq 'COUNT 0') "and the print log no longer has it"
+    $left = @(Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue)
+    Expect ($left.Count -eq 1 -and $left[0].DocumentName -eq $directDoc) "the job PrintBill did not send is still in the queue"
+    Expect (-not (Select-String -Path $activity -SimpleMatch "Removed `"$directDoc`"" -Quiet)) "PrintBill did not remove it"
+    Expect (Select-String -Path (Join-Path $env:TEMP 'printbill-health-2.txt') -SimpleMatch "sent to `"$office`" has not printed" -Quiet) "but Check Printing reports it as not printed"
     Expect ((RunningCopies).Count -eq 1) "PrintBill is still running"
+    Get-PrintJob -PrinterName $office -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue
     # Back to the setup the following checks expect.
     $code = Run $Exe @('/install', "`"/realprinter:$office`"", '/clearstuck:30') 240
     Expect ($code -eq 0) "setup put back (got $code)"
