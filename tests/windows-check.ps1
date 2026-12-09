@@ -190,9 +190,98 @@ if ($madePrinter) {
     Expect ((RunningCopies).Count -eq 0) "PrintBill stopped with a prompt open"
     Expect ((HeldFiles).Count -eq 2) "and both jobs are still held"
     Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
+
+    Step "1g. The PC is set up for everyone who signs in, not only for the person who installed"
+    $seedExe = Join-Path $env:ProgramFiles 'PrintBill\PrintBill.exe'
+    $pcSettings = Join-Path $env:ProgramData 'PrintBill\pc-settings.txt'
+    Expect (-not (Select-String -Path $log -SimpleMatch 'WARNING' -Quiet)) "setup reported no warning"
+    Expect (Test-Path $seedExe) "a copy for everyone is in Program Files"
+    Expect ((Get-FileHash $seedExe).Hash -eq (Get-FileHash $installed).Hash) "and it is the installed version"
+    $machineRun = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).PrintBill
+    Expect ($machineRun -eq "`"$seedExe`" /seed") "Windows starts it at every sign-in ($machineRun)"
+    Expect (Test-Path $pcSettings) "the PC's shared settings file exists"
+    Get-Content $pcSettings | ForEach-Object { Write-Host "    $_" }
+    Expect (Select-String -Path $pcSettings -SimpleMatch 'target_host=192.0.2.50' -Quiet) "it names the printer chosen at setup"
+    Expect (-not (Select-String -Path $pcSettings -Pattern 'token|update' -Quiet)) "it holds nothing about updates or the access token"
+    $usersCanWrite = @((Get-Acl (Split-Path $pcSettings)).Access | Where-Object { $_.IdentityReference.Value -match 'Users$' -and ($_.FileSystemRights.ToString() -match 'Modify|FullControl') }).Count -gt 0
+    Expect $usersCanWrite "every user of the PC may change the shared settings"
+    $seedWritableByUsers = @((Get-Acl (Split-Path $seedExe)).Access | Where-Object { $_.IdentityReference.Value -match 'Users$' -and ($_.FileSystemRights.ToString() -match 'Modify|FullControl|Write') }).Count -gt 0
+    Expect (-not $seedWritableByUsers) "but only administrators can change the copy in Program Files"
+
+    Step "1h. A second person signs in to the same PC"
+    $second = 'pbsecond'
+    $secondProfile = "C:\Users\$second"
+    $work = 'C:\Users\Public\pbcheck'
+    $madeUser = $false
+    try {
+        $plain = 'Pb!' + [Guid]::NewGuid().ToString('N').Substring(0, 14) + 'aZ9'
+        $secure = ConvertTo-SecureString $plain -AsPlainText -Force
+        Get-LocalUser -Name $second -ErrorAction SilentlyContinue | Remove-LocalUser
+        New-LocalUser -Name $second -Password $secure -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop | Out-Null
+        Add-LocalGroupMember -Group 'Users' -Member $second -ErrorAction SilentlyContinue
+        $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$second", $secure)
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        Copy-Item -Path (Join-Path (Split-Path $Harness) '*') -Destination $work -Recurse -Force
+        # What Windows does at sign-in: run the copy in Program Files with /seed, as that person.
+        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Users\Public' -PassThru -ErrorAction Stop
+        $null = $p.Handle
+        if (-not $p.WaitForExit(120000)) { throw "the sign-in step did not finish in two minutes" }
+        $madeUser = $true
+    } catch {
+        Write-Host "  skip this machine would not run a program as a second user ($($_.Exception.Message))"
+    }
+    if ($madeUser) {
+        $secondExe = Join-Path $secondProfile 'AppData\Local\Programs\PrintBill\PrintBill.exe'
+        $secondData = Join-Path $secondProfile 'AppData\Local\PrintBill'
+        foreach ($i in 1..40) { if (Test-Path $secondExe) { break }; Start-Sleep -Milliseconds 500 }
+        Get-Content (Join-Path $secondData 'install-log.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+        Expect (Test-Path $secondExe) "PrintBill was installed for the second person without anyone doing anything"
+        function SecondCopies { @(Get-CimInstance Win32_Process -Filter "Name='PrintBill.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq $second }) }
+        foreach ($i in 1..40) { if ((SecondCopies).Count -ge 1) { break }; Start-Sleep -Milliseconds 500 }
+        $theirs = SecondCopies
+        Expect ($theirs.Count -eq 1) "and it is running as that person ($($theirs.Count))"
+        Expect ($theirs[0].ExecutablePath -eq $secondExe) "from that person's own folder"
+
+        $report = Join-Path $work 'second-settings.txt'
+        $p = Start-Process -FilePath (Join-Path $work 'UiShots.exe') -ArgumentList @('usersettings', (Join-Path $work 'unused.db'), $report) -Credential $cred -LoadUserProfile -WorkingDirectory $work -PassThru
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: reading the second person's settings did not finish" }
+        Get-Content $report | ForEach-Object { Write-Host "    $_" }
+        Expect (Select-String -Path $report -SimpleMatch "USER=$second" -Quiet) "the settings were read as the second person"
+        Expect (Select-String -Path $report -SimpleMatch 'OWNCONFIGURED=False' -Quiet) "who has never chosen a printer"
+        Expect (Select-String -Path $report -SimpleMatch 'CONFIGURED=True' -Quiet) "yet PrintBill knows the printer"
+        Expect (Select-String -Path $report -SimpleMatch 'TARGET=192.0.2.50:9100' -Quiet) "the one chosen when the PC was set up"
+        Expect (Select-String -Path $report -SimpleMatch 'STARTSATSIGNIN=True' -Quiet) "and it starts when that person signs in"
+
+        foreach ($i in 1..40) { if (@(Get-NetTCPConnection -LocalPort 9101 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $theirs[0].ProcessId }).Count -ge 1) { break }; Start-Sleep -Milliseconds 500 }
+        $owner = @(Get-NetTCPConnection -LocalPort 9101 -State Listen -ErrorAction SilentlyContinue)
+        Expect ($owner.Count -ge 1 -and $owner[0].OwningProcess -eq $theirs[0].ProcessId) "the second person's PrintBill is the one receiving jobs"
+        $secondHold = Join-Path $secondData 'hold'
+        $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), '"Billing Printer"', "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: sending a job to the Billing Printer did not finish" }
+        $arrived = $false
+        foreach ($i in 1..120) { if (@(Get-ChildItem -Path $secondHold -Filter '*.prn' -ErrorAction SilentlyContinue).Count -ge 1) { $arrived = $true; break }; Start-Sleep -Milliseconds 500 }
+        ShowQueue 'Billing Printer'
+        Expect $arrived "a job printed to the Billing Printer is held by the second person's PrintBill"
+
+        # Signing in again changes nothing: one copy, no second install.
+        $stamp = (Get-Item $secondExe).LastWriteTimeUtc
+        $p = Start-Process -FilePath $seedExe -ArgumentList '/seed' -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Users\Public' -PassThru
+        $null = $p.Handle
+        $null = $p.WaitForExit(60000)
+        Start-Sleep -Seconds 2
+        Expect ((SecondCopies).Count -eq 1) "the sign-in step leaves a person who already has PrintBill alone"
+        Expect ((Get-Item $secondExe).LastWriteTimeUtc -eq $stamp) "and does not reinstall it"
+
+        SecondCopies | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        Remove-LocalUser -Name $second -ErrorAction SilentlyContinue
+    }
+
     Start-Process -FilePath $installed -ArgumentList '/startup'
     Start-Sleep -Seconds 4
-    Expect ((RunningCopies).Count -eq 1) "PrintBill is running again"
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is running again for the first person"
 }
 
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }

@@ -94,6 +94,11 @@ Public NotInheritable Class Store
         s.UpdateRepo = GetText(map, "update_repo", s.UpdateRepo).Trim()
         If Not UpdateCheck.IsValidRepo(s.UpdateRepo) Then s.UpdateRepo = UpdateCheck.DefaultRepo
         s.UpdateToken = GetText(map, "update_token", "")
+        Dim savedTicks As Long
+        If Long.TryParse(GetText(map, "settings_saved_at", ""), NumberStyles.Integer, CultureInfo.InvariantCulture, savedTicks) AndAlso
+           savedTicks > 0 AndAlso savedTicks <= DateTime.MaxValue.Ticks Then
+            s.SavedAtUtc = New DateTime(savedTicks, DateTimeKind.Utc)
+        End If
         Return s
     End Function
 
@@ -110,6 +115,7 @@ Public NotInheritable Class Store
         Put("update_auto", If(s.UpdateAuto, "1", "0"))
         Put("update_repo", If(UpdateCheck.IsValidRepo(s.UpdateRepo), s.UpdateRepo, UpdateCheck.DefaultRepo))
         Put("update_token", If(s.UpdateToken, ""))
+        Put("settings_saved_at", s.SavedAtUtc.Ticks.ToString(CultureInfo.InvariantCulture))
     End Sub
 
     Private Sub Put(key As String, value As String)

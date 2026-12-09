@@ -157,8 +157,18 @@ Public Class SettingsForm
 
         Dim hint2 As Label = Ui.MakeHint("Creating the entry is a one-time step on each PC and needs an administrator. It adds a printer that uses the real " &
                                         "printer's driver but hands its output to PrintBill, which holds it until a billing number is entered.", WrapWidth)
-        hint2.Margin = New Padding(17, 2, 3, 12)
+        hint2.Margin = New Padding(17, 2, 3, 2)
         root.Controls.Add(hint2)
+        Dim everyone As Label
+        If PrinterSetup.IsSetUpForEveryone Then
+            everyone = Ui.MakeHint("Everyone who signs in to this PC gets PrintBill, with this printer and these prices.", WrapWidth)
+        Else
+            everyone = Ui.MakeHint("PrintBill is set up for you only. Other people who sign in to this PC can see the Billing Printer but their jobs will " &
+                                   "wait in its queue. Press Create Billing Printer… once to set this PC up for everyone.", WrapWidth)
+            everyone.ForeColor = Color.Firebrick
+        End If
+        everyone.Margin = New Padding(17, 2, 3, 12)
+        root.Controls.Add(everyone)
 
         ' ------------------------------------------------------ 3. prices
         root.Controls.Add(Ui.MakeLabel("3.  Price per page", True))
@@ -439,6 +449,13 @@ Public Class SettingsForm
     Private Sub OnUninstallClick(sender As Object, e As EventArgs)
         If Not Ui.Confirm(Me, "Remove PrintBill from this user's account and close it?" & Environment.NewLine & Environment.NewLine &
                           "The print log database is kept. The Billing Printer entry is not removed - delete it in Windows ""Printers && scanners"".") Then Return
+        If PrinterSetup.IsSetUpForEveryone AndAlso
+           Ui.Confirm(Me, "This PC also sets PrintBill up for every other person who signs in." & Environment.NewLine & Environment.NewLine &
+                      "Stop that too? It needs an administrator. People who already have PrintBill keep it until they uninstall it themselves." &
+                      Environment.NewLine & Environment.NewLine & "Choose No to remove it for yourself only.") Then
+            Dim message As String = ""
+            If Not PrinterSetup.RemoveForEveryone(message) Then Ui.Warn(Me, message & Environment.NewLine & Environment.NewLine & "PrintBill is still removed for you.")
+        End If
         UninstallRequested = True
         DialogResult = DialogResult.Cancel
         Close()

@@ -32,6 +32,10 @@ Public Class TrayContext
     Private _currentPrompt As PromptForm
     Private _currentSettings As SettingsForm
     Private _currentFirstRun As FirstRunForm
+    ''' <summary>True once the "which printer?" question has been shown in this session (it is not repeated for every job).</summary>
+    Private _firstRunOffered As Boolean
+    ''' <summary>The shared settings file's write time when this copy last read it.</summary>
+    Private _pcSettingsSeen As DateTime
 
     ' Self-update
     Private ReadOnly _updateTimer As New Timer()
@@ -52,7 +56,10 @@ Public Class TrayContext
     Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False)
         Directory.CreateDirectory(AppPaths.DataDir)
         _store = New Store(AppPaths.DatabasePath)
-        _settings = _store.LoadSettings()
+        _settings = SettingsIo.Load(_store)
+        ' A PC set up before settings were shared: let the other people who use it have this working setup.
+        SettingsIo.SharePcSettingsIfMissing(_settings)
+        _pcSettingsSeen = PcSettingsStamp()
         _hold = New HoldQueue(AppPaths.HoldDir)
 
         ' Forces a window handle so background threads can hand work to the UI thread.
@@ -211,8 +218,42 @@ Public Class TrayContext
 
     ' --------------------------------------------------------------- prompts
 
+    ''' <summary>When the PC's shared settings file was last written; DateTime.MinValue when there is none.</summary>
+    Private Shared Function PcSettingsStamp() As DateTime
+        Try
+            If File.Exists(SettingsIo.PcSettingsPath) Then Return File.GetLastWriteTimeUtc(SettingsIo.PcSettingsPath)
+        Catch
+        End Try
+        Return DateTime.MinValue
+    End Function
+
+    ''' <summary>
+    ''' Picks up the PC's settings when somebody else who uses this PC has changed them (a new printer, new prices)
+    ''' since this copy last looked.
+    ''' </summary>
+    Private Sub RefreshSettingsFromPc()
+        Dim stamp As DateTime = PcSettingsStamp()
+        If stamp = _pcSettingsSeen Then Return
+        _pcSettingsSeen = stamp
+        Try
+            Dim fresh As AppSettings = SettingsIo.Load(_store)
+            Dim restart As Boolean = fresh.ListenPort <> _settings.ListenPort OrElse fresh.BillingQueueName <> _settings.BillingQueueName
+            _settings = fresh
+            If restart Then StartListener(True)
+        Catch
+            ' The settings in use stay as they are.
+        End Try
+    End Sub
+
     Private Sub ShowNextPrompt()
         If _prompting OrElse _exiting OrElse _waiting.Count = 0 Then Return
+        ' The question "which printer?" comes before any question about a job; its answer is needed to print one.
+        If _currentFirstRun IsNot Nothing Then Return
+        RefreshSettingsFromPc()
+        If Not _settings.IsConfigured AndAlso Not _firstRunOffered Then
+            Post(Sub() ShowFirstRun())
+            Return
+        End If
         _prompting = True
         Dim job As HeldJob = _waiting.Peek()
         Dim keepHeld As Boolean = False
@@ -323,16 +364,20 @@ Public Class TrayContext
     ''' </summary>
     Private Sub ShowFirstRun()
         If _settingsOpen OrElse _exiting Then Return
+        _firstRunOffered = True
         Dim wantsSettings As Boolean = False
         _settingsOpen = True
         Try
             Dim queue As String = _settings.BillingQueueName
-            Using f As New FirstRunForm(_settings, Spooler.ListPrinters(queue, True), Spooler.ListPrinters(queue, False),
+            Dim real As List(Of RealPrinter) = Spooler.ListPrinters(queue, True)
+            Dim existing As Spooler.PrinterDetails = Spooler.GetDetails(queue)
+            Using f As New FirstRunForm(_settings, real, Spooler.ListPrinters(queue, False),
                                         Function(printer As RealPrinter, updated As AppSettings) As String
                                             Dim message As String = ""
                                             If PrinterSetup.CreateBillingPrinter(updated.BillingQueueName, printer.Driver, updated.ListenPort, message) Then Return ""
                                             Return message
-                                        End Function)
+                                        End Function,
+                                        PrinterChoice.SuggestFor(real, If(existing Is Nothing, "", existing.Driver)))
                 _currentFirstRun = f
                 Dim result As DialogResult = f.ShowDialog()
                 _currentFirstRun = Nothing
@@ -344,7 +389,8 @@ Public Class TrayContext
                 If result = DialogResult.OK AndAlso f.Result IsNot Nothing Then
                     _settings = f.Result
                     Try
-                        _store.SaveSettings(_settings)
+                        SettingsIo.Save(_store, _settings)
+                        _pcSettingsSeen = PcSettingsStamp()
                     Catch ex As Exception
                         Ui.Warn(Nothing, "The settings could not be saved: " & ex.Message)
                     End Try
@@ -396,7 +442,12 @@ Public Class TrayContext
                     f.Result.BillingQueueName <> _settings.BillingQueueName OrElse _listener Is Nothing
                 _settings = f.Result
                 Try
-                    _store.SaveSettings(_settings)
+                    If Not SettingsIo.Save(_store, _settings) Then
+                        Ui.Info(Nothing, "The settings were saved for you (" & Environment.UserName & ")." & Environment.NewLine & Environment.NewLine &
+                                "Other people who sign in to this PC keep the earlier printer and prices, because the PC's shared settings belong to another Windows user. " &
+                                "To change them for everyone, press Create Billing Printer… in Settings once (it needs an administrator), then save again.")
+                    End If
+                    _pcSettingsSeen = PcSettingsStamp()
                 Catch ex As Exception
                     Ui.Warn(Nothing, "The settings could not be saved: " & ex.Message)
                 End Try

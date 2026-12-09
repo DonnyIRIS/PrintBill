@@ -31,6 +31,8 @@ Public Module Tests
 
         Run("pricing", AddressOf TestPricing)
         Run("no-charge billing number", AddressOf TestNoCharge)
+        Run("settings shared by everyone on a PC", AddressOf TestPcSettings)
+        Run("administrator setup script", AddressOf TestPcSetupScript)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
@@ -174,6 +176,146 @@ Public Module Tests
             XlsxWriter.Write(xlsx, book)
             Check(New FileInfo(xlsx).Length > 0, "no charge: month workbook is written")
         End Using
+    End Sub
+
+    Private Sub TestPcSettings()
+        Dim t0 As New DateTime(2026, 12, 8, 20, 0, 0, DateTimeKind.Utc)
+        Dim office As New AppSettings() With {
+            .TargetMode = AppSettings.ModePrinter, .TargetPrinter = "Front = Office (2nd floor)", .TargetHost = "", .TargetPort = 9100,
+            .PriceBw = 0.12D, .PriceColor = 0.3D, .BillingQueueName = "Billing Printer", .ListenPort = 9101,
+            .UpdateRepo = "someone/else", .UpdateToken = "SECRET-TOKEN", .UpdateAuto = False}
+        Dim text As String = PcSettings.Format(office, t0)
+        Check(Not text.Contains("SECRET-TOKEN"), "pc settings: the access token is never in the shared file")
+        Check(Not text.Contains("someone/else") AndAlso Not text.Contains("update"), "pc settings: where updates come from is not shared")
+        CheckEq(PcSettings.SavedAt(text), t0, "pc settings: the time they were saved is read back")
+
+        Dim fresh As New AppSettings()
+        Check(PcSettings.Apply(text, fresh), "pc settings: a new person takes the PC's choices")
+        CheckEq(fresh.TargetMode, AppSettings.ModePrinter, "pc settings: release route")
+        CheckEq(fresh.TargetPrinter, "Front = Office (2nd floor)", "pc settings: printer name with an equals sign and brackets")
+        CheckEq(fresh.PriceBw, 0.12D, "pc settings: B&W price")
+        CheckEq(fresh.PriceColor, 0.3D, "pc settings: color price")
+        Check(fresh.IsConfigured, "pc settings: the new person's PrintBill knows the printer")
+        CheckEq(fresh.UpdateRepo, UpdateCheck.DefaultRepo, "pc settings: the new person's update source is untouched")
+        Check(fresh.UpdateAuto, "pc settings: the new person's update switch is untouched")
+        CheckEq(fresh.SavedAtUtc, t0, "pc settings: the new person's settings carry the PC's save time")
+
+        Dim byAddress As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.50", .TargetPort = 9100}
+        Dim other As New AppSettings()
+        Check(PcSettings.Apply(PcSettings.Format(byAddress, t0), other), "pc settings: an address is taken too")
+        CheckEq(other.TargetDescription, "192.0.2.50:9100", "pc settings: address and port")
+
+        ' Text that names no printer must never wipe a working setup.
+        Dim working As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.7"}
+        For Each bad In {"", "garbage", "target_mode=ip" & vbLf & "target_host=", "target_mode=printer" & vbLf & "target_printer=   ", PcSettings.Format(New AppSettings(), t0)}
+            Check(Not PcSettings.Apply(bad, working), "pc settings: text without a printer is refused")
+            Check(Not PcSettings.PcWins(bad, New AppSettings()), "pc settings: and never wins")
+        Next
+        CheckEq(working.TargetHost, "192.0.2.7", "pc settings: the working setup is untouched by bad text")
+
+        ' Out-of-range values in the file fall back to what the person had.
+        Dim odd As New AppSettings() With {.ListenPort = 9101, .TargetPort = 9100, .PriceBw = 0.1D}
+        Check(PcSettings.Apply("target_mode=ip" & vbCrLf & "target_host=192.0.2.9" & vbCrLf & "target_port=99999" & vbCrLf & "listen_port=abc" & vbCrLf & "price_bw=50" & vbCrLf & "billing_queue=", odd), "pc settings: odd values")
+        CheckEq(odd.TargetPort, 9100, "pc settings: an impossible port is ignored")
+        CheckEq(odd.ListenPort, 9101, "pc settings: a port that is not a number is ignored")
+        CheckEq(odd.PriceBw, 1D, "pc settings: a price above the limit is held to the limit")
+        CheckEq(odd.BillingQueueName, "Billing Printer", "pc settings: an empty Billing Printer name is ignored")
+
+        ' Which copy wins.
+        Dim never As New AppSettings()
+        Check(PcSettings.PcWins(text, never), "pc settings: a person who never chose a printer takes the PC's")
+        Dim before As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.1"}
+        Check(PcSettings.PcWins(text, before), "pc settings: settings from before save times were kept lose to the PC's")
+        Dim older As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.1", .SavedAtUtc = t0.AddMinutes(-5)}
+        Check(PcSettings.PcWins(text, older), "pc settings: the PC's later choice wins")
+        Dim newer As New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.1", .SavedAtUtc = t0.AddMinutes(5)}
+        Check(Not PcSettings.PcWins(text, newer), "pc settings: a person's later change is kept")
+
+        ' The files: one PC folder, two people with their own databases.
+        Dim keepPath As String = SettingsIo.PcSettingsPath
+        Try
+            Dim pcDir As String = IO.Path.Combine(_tmp, "pc-shared")
+            SettingsIo.PcSettingsPath = IO.Path.Combine(pcDir, "pc-settings.txt")
+            Using first As New Store(IO.Path.Combine(_tmp, "pc-first.db")), second As New Store(IO.Path.Combine(_tmp, "pc-second.db"))
+                Dim mine As AppSettings = SettingsIo.Load(first)
+                Check(Not mine.IsConfigured, "pc settings: nothing chosen on a new PC")
+                Check(SettingsIo.Save(first, mine), "pc settings: saving with no printer chosen is fine")
+                Check(Not File.Exists(SettingsIo.PcSettingsPath), "pc settings: and writes no shared file")
+
+                mine.TargetMode = AppSettings.ModePrinter
+                mine.TargetPrinter = "Office LaserJet"
+                mine.PriceColor = 0.4D
+                Check(SettingsIo.Save(first, mine), "pc settings: the first person's choice is saved for the PC")
+                Check(File.Exists(SettingsIo.PcSettingsPath), "pc settings: the shared file exists")
+                Check(mine.SavedAtUtc > DateTime.MinValue, "pc settings: the save time is recorded")
+                CheckEq(first.LoadSettings().SavedAtUtc, mine.SavedAtUtc, "pc settings: and kept in the person's database")
+
+                Dim theirs As AppSettings = SettingsIo.Load(second)
+                Check(theirs.IsConfigured, "pc settings: the second person's PrintBill knows the printer without being asked")
+                CheckEq(theirs.TargetDescription, "Office LaserJet", "pc settings: the same printer")
+                CheckEq(theirs.PriceColor, 0.4D, "pc settings: the same price")
+                Check(Not second.LoadSettings().IsConfigured, "pc settings: loading does not write to the second person's database")
+
+                ' The second person changes a price: everyone gets it.
+                theirs.PriceColor = 0.45D
+                Threading.Thread.Sleep(20)
+                Check(SettingsIo.Save(second, theirs), "pc settings: the second person can change the PC's settings")
+                CheckEq(SettingsIo.Load(first).PriceColor, 0.45D, "pc settings: the first person sees the change")
+
+                ' The shared file cannot be written (it belongs to someone else): the person's own change still holds for them.
+                SettingsIo.PcSettingsPath = IO.Path.Combine(pcDir, "pc-settings.txt", "cannot", "pc-settings.txt")
+                theirs.PriceColor = 0.5D
+                Check(Not SettingsIo.Save(second, theirs), "pc settings: a shared file that cannot be written is reported")
+                SettingsIo.PcSettingsPath = IO.Path.Combine(pcDir, "pc-settings.txt")
+                CheckEq(SettingsIo.Load(second).PriceColor, 0.5D, "pc settings: the person's later change is used for them")
+                CheckEq(SettingsIo.Load(first).PriceColor, 0.45D, "pc settings: and the others keep the shared price")
+
+                ' A damaged shared file is ignored.
+                File.WriteAllText(SettingsIo.PcSettingsPath, "not a settings file")
+                CheckEq(SettingsIo.Load(first).TargetDescription, "Office LaserJet", "pc settings: a damaged shared file is ignored")
+
+                ' A PC set up before sharing existed gets its file from the person who has a working setup.
+                File.Delete(SettingsIo.PcSettingsPath)
+                SettingsIo.SharePcSettingsIfMissing(New AppSettings())
+                Check(Not File.Exists(SettingsIo.PcSettingsPath), "pc settings: a person with no printer chosen shares nothing")
+                SettingsIo.SharePcSettingsIfMissing(SettingsIo.Load(first))
+                Check(File.Exists(SettingsIo.PcSettingsPath), "pc settings: a working setup is shared when the PC has none")
+                Dim sharedBefore As String = File.ReadAllText(SettingsIo.PcSettingsPath)
+                SettingsIo.SharePcSettingsIfMissing(New AppSettings() With {.TargetMode = AppSettings.ModeIp, .TargetHost = "192.0.2.99"})
+                CheckEq(File.ReadAllText(SettingsIo.PcSettingsPath), sharedBefore, "pc settings: an existing shared file is never replaced that way")
+            End Using
+        Finally
+            SettingsIo.PcSettingsPath = keepPath
+        End Try
+
+        ' Which printer to start on when the Billing Printer already exists.
+        Dim candidates As New List(Of RealPrinter) From {
+            New RealPrinter() With {.Name = "Front Office", .Driver = "HP Universal Printing PCL 6"},
+            New RealPrinter() With {.Name = "Back Office", .Driver = "EPSON ET-4850 Series"}}
+        CheckEq(PrinterChoice.SuggestFor(candidates, "epson et-4850 series"), "Back Office", "suggest: the one printer with the Billing Printer's driver")
+        CheckEq(PrinterChoice.SuggestFor(candidates, "Canon Generic Plus"), "", "suggest: none uses that driver")
+        CheckEq(PrinterChoice.SuggestFor(candidates, ""), "", "suggest: no Billing Printer yet")
+        candidates.Add(New RealPrinter() With {.Name = "Spare", .Driver = "EPSON ET-4850 Series"})
+        CheckEq(PrinterChoice.SuggestFor(candidates, "EPSON ET-4850 Series"), "", "suggest: two printers with that driver, so no guess")
+    End Sub
+
+    Private Sub TestPcSetupScript()
+        Dim plain As String = PcSetupScript.CommandText("Billing Printer", "HP Universal Printing PCL 6", 9101)
+        Check(plain.Contains("Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -PortNumber 9101"), "setup script: the port is this PC")
+        Check(plain.Contains("-DriverName 'HP Universal Printing PCL 6' -PortName $portName"), "setup script: the printer uses the chosen driver")
+        Check(Not plain.Contains("HKLM"), "setup script: without a program to copy, nothing is set up for everyone")
+
+        Dim full As String = PcSetupScript.CommandText("Billing Printer", "O'Brien's Driver", 9101, "C:\Users\Pat O'Hara\AppData\Local\Programs\PrintBill\PrintBill.exe")
+        Check(full.Contains("-DriverName 'O''Brien''s Driver'"), "setup script: a quote in the driver name is escaped")
+        Check(full.Contains("$seedFrom = 'C:\Users\Pat O''Hara\AppData\Local\Programs\PrintBill\PrintBill.exe'"), "setup script: a quote in the program path is escaped")
+        Check(full.Contains("Join-Path $env:ProgramFiles 'PrintBill'"), "setup script: the copy for everyone goes to Program Files")
+        Check(full.Contains("HKLM:\Software\Microsoft\Windows\CurrentVersion\Run") AndAlso full.Contains(""" /seed')"), "setup script: Windows starts it at every sign-in with /seed")
+        Check(full.Contains("icacls.exe $pcData /grant '*S-1-5-32-545:(OI)(CI)M'"), "setup script: every user may change the shared settings")
+        Check(full.IndexOf("Add-Printer", StringComparison.Ordinal) < full.IndexOf("$seedNote = ''", StringComparison.Ordinal), "setup script: the printer comes first")
+        Check(full.Contains("} catch { $seedNote = $_.Exception.Message }"), "setup script: a problem with the everyone part does not undo the printer")
+        Dim remove As String = PcSetupScript.RemoveSeedText()
+        Check(remove.Contains("Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PrintBill'"), "setup script: removal takes the sign-in entry away")
+        Check(Not remove.Contains("Remove-Printer"), "setup script: removal leaves the Billing Printer alone")
     End Sub
 
     Private Sub TestStoreSettings()

@@ -118,6 +118,27 @@ Public Module Shots
                     Application.Run(first)
                     Console.WriteLine("RESULT " & first.DialogResult.ToString() & " more=" & first.MoreSettingsRequested.ToString() &
                                       If(first.Result Is Nothing, "", " target=" & first.Result.TargetDescription))
+                Case "usersettings"
+                    ' What PrintBill would use for whoever runs this: usersettings <db, unused> <output file>
+                    Dim lines As New List(Of String)()
+                    Try
+                        Directory.CreateDirectory(AppPaths.DataDir)
+                        Using own As New Store(AppPaths.DatabasePath)
+                            Dim effective As AppSettings = SettingsIo.Load(own)
+                            lines.Add("USER=" & Environment.UserName)
+                            lines.Add("CONFIGURED=" & effective.IsConfigured.ToString())
+                            lines.Add("TARGET=" & effective.TargetDescription)
+                            lines.Add("PRICES=" & effective.PriceBw.ToString(Globalization.CultureInfo.InvariantCulture) & "/" & effective.PriceColor.ToString(Globalization.CultureInfo.InvariantCulture))
+                            lines.Add("OWNCONFIGURED=" & own.LoadSettings().IsConfigured.ToString())
+                            lines.Add("INSTALLED=" & Installer.IsInstalled.ToString())
+                            lines.Add("STARTSATSIGNIN=" & Installer.GetStartWithWindows().ToString())
+                            lines.Add("FOREVERYONE=" & PrinterSetup.IsSetUpForEveryone.ToString())
+                            lines.Add("DECLINED=" & Installer.HasDeclined().ToString())
+                        End Using
+                    Catch ex As Exception
+                        lines.Add("FAILED=" & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                    File.WriteAllLines(args(2), lines)
                 Case "sendraw"
                     ' Prints a file through an installed Windows printer exactly as given: sendraw <db> <printer> <file>
                     Try

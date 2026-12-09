@@ -16,6 +16,7 @@ Imports System.Windows.Forms
 '''   PrintBill.exe /install   sets this PC up in one go without showing a window (see SetupOptions for the choices)
 '''   PrintBill.exe /updated   used by the self-update: starts quietly once the previous version has closed
 '''   PrintBill.exe /selftest  used by the self-update: checks this copy can start and open the database, then exits
+'''   PrintBill.exe /seed      started by Windows at sign-in on a PC set up for everyone: gives PrintBill to a person who has none yet
 ''' </summary>
 Public Module Program
 
@@ -49,6 +50,16 @@ Public Module Program
                 Catch
                 End Try
                 Environment.ExitCode = 3
+            End Try
+            Return
+        End If
+
+        ' /seed: the copy in Program Files, at sign-in. Sets PrintBill up for this person if they do not have it, and nothing else.
+        If args.Any(Function(a) String.Equals(a, PcSetupScript.SeedSwitch, StringComparison.OrdinalIgnoreCase)) Then
+            Try
+                Installer.SeedForThisUser()
+            Catch
+                ' Never a message at sign-in.
             End Try
             Return
         End If
@@ -87,8 +98,11 @@ Public Module Program
             ' Another copy holds the lock but did not answer at once: it may be busy or still starting, so ask once more, patiently.
             If Not createdNew AndAlso InstanceSignal.Send(If(quietStart, "", InstanceSignal.CommandShowLog), 3000) Then Return
             If Not createdNew Then
-                MessageBox.Show("PrintBill is already running. Look for its icon near the clock (it may be under the ^ arrow).",
-                                "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                ' A quiet start (sign-in, after an update) that finds another copy has nothing to tell anybody.
+                If Not quietStart Then
+                    MessageBox.Show("PrintBill is already running. Look for its icon near the clock (it may be under the ^ arrow).",
+                                    "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                End If
                 Return
             End If
 

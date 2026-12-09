@@ -26,6 +26,8 @@
     <Compile Include="..\..\UpdateCheck.vb" Link="Core\UpdateCheck.vb" />
     <Compile Include="..\..\SetupOptions.vb" Link="Core\SetupOptions.vb" />
     <Compile Include="..\..\PrinterChoice.vb" Link="Core\PrinterChoice.vb" />
+    <Compile Include="..\..\PcSettings.vb" Link="Core\PcSettings.vb" />
+    <Compile Include="..\..\PcSetupScript.vb" Link="Core\PcSetupScript.vb" />
   </ItemGroup>
 
 </Project>

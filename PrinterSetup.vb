@@ -17,28 +17,42 @@ Public NotInheritable Class PrinterSetup
     End Sub
 
     Public Shared Function PortName(listenPort As Integer) As String
-        Return "PrintBill_" & listenPort.ToString()
+        Return PcSetupScript.PortName(listenPort)
     End Function
+
+    ''' <summary>Where the copy for everyone lives once an administrator has set the PC up.</summary>
+    Public Shared ReadOnly Property SeedExe As String
+        Get
+            Return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PrintBill", "PrintBill.exe")
+        End Get
+    End Property
+
+    ''' <summary>True when Windows starts PrintBill's set-up-for-this-person step at every sign-in on this PC.</summary>
+    Public Shared ReadOnly Property IsSetUpForEveryone As Boolean
+        Get
+            Try
+                Using key As Microsoft.Win32.RegistryKey = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Default).OpenSubKey(PcSetupScript.MachineRunKey, False)
+                    If key Is Nothing Then Return False
+                    Dim value As String = TryCast(key.GetValue(PcSetupScript.RunValueName), String)
+                    Return Not String.IsNullOrWhiteSpace(value) AndAlso value.IndexOf(PcSetupScript.SeedSwitch, StringComparison.OrdinalIgnoreCase) >= 0
+                End Using
+            Catch
+                Return False
+            End Try
+        End Get
+    End Property
 
     ''' <summary>The PowerShell commands that create the port and the printer entry (for the record, or to run by hand).</summary>
     Public Shared Function CommandText(queueName As String, driverName As String, listenPort As Integer) As String
-        Dim sb As New StringBuilder()
-        sb.AppendLine("$portName = '" & Quote(PortName(listenPort)) & "'")
-        sb.AppendLine("if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {")
-        sb.AppendLine("    Add-PrinterPort -Name $portName -PrinterHostAddress '127.0.0.1' -PortNumber " & listenPort.ToString())
-        sb.AppendLine("}")
-        sb.AppendLine("# PrintBill does not answer printer status queries; leaving them on would show the printer as offline.")
-        sb.AppendLine("try { Get-CimInstance -ClassName Win32_TCPIPPrinterPort -Filter (""Name='"" + $portName + ""'"") | Set-CimInstance -Property @{ SNMPEnabled = $false } } catch { }")
-        sb.AppendLine("if (Get-Printer -Name '" & Quote(queueName) & "' -ErrorAction SilentlyContinue) {")
-        sb.AppendLine("    Set-Printer -Name '" & Quote(queueName) & "' -DriverName '" & Quote(driverName) & "' -PortName $portName")
-        sb.AppendLine("} else {")
-        sb.AppendLine("    Add-Printer -Name '" & Quote(queueName) & "' -DriverName '" & Quote(driverName) & "' -PortName $portName")
-        sb.AppendLine("}")
-        sb.AppendLine("# Send each job only after it has fully spooled (Advanced > 'Start printing after last page is spooled'),")
-        sb.AppendLine("# so Windows knows the whole page count before PrintBill receives the job.")
-        sb.AppendLine("try { Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -eq '" & Quote(queueName) & "' } | Set-CimInstance -Property @{ Queued = $true } } catch { }")
-        Return sb.ToString()
+        Return PcSetupScript.CommandText(queueName, driverName, listenPort, SeedSource)
     End Function
+
+    ''' <summary>The PrintBill.exe that is copied to Program Files for everyone: this person's installed copy, else the one running.</summary>
+    Private Shared ReadOnly Property SeedSource As String
+        Get
+            Return If(Installer.IsInstalled, Installer.InstalledExe, Installer.CurrentExe)
+        End Get
+    End Property
 
     ''' <summary>
     ''' Runs the setup with administrator rights (Windows asks for approval).
@@ -50,8 +64,9 @@ Public NotInheritable Class PrinterSetup
         script.AppendLine("$ErrorActionPreference = 'Stop'")
         script.AppendLine("$resultPath = '" & Quote(resultPath) & "'")
         script.AppendLine("try {")
+        script.AppendLine("    $seedNote = ''")
         script.Append(CommandText(queueName, driverName, listenPort))
-        script.AppendLine("    Set-Content -LiteralPath $resultPath -Value 'OK' -Encoding UTF8")
+        script.AppendLine("    Set-Content -LiteralPath $resultPath -Value ('OK' + $(if ($seedNote) { ' SEED: ' + $seedNote } else { '' })) -Encoding UTF8")
         script.AppendLine("} catch {")
         script.AppendLine("    Set-Content -LiteralPath $resultPath -Value ('ERROR: ' + $_.Exception.Message) -Encoding UTF8")
         script.AppendLine("}")
@@ -88,8 +103,15 @@ Public NotInheritable Class PrinterSetup
             End If
             Dim text As String = File.ReadAllText(resultPath).Trim()
             File.Delete(resultPath)
-            If text = "OK" Then
+            If text = "OK" OrElse text.StartsWith("OK SEED: ", StringComparison.Ordinal) Then
                 message = """" & queueName & """ is ready. It uses the driver """ & driverName & """ and sends to PrintBill on port " & listenPort.ToString() & "."
+                If text = "OK" Then
+                    message &= " PrintBill will be there for everyone who signs in to this PC."
+                Else
+                    message &= Environment.NewLine & Environment.NewLine &
+                        "One part did not work: PrintBill could not be set up for everyone who signs in to this PC (" & text.Substring(9) & "). " &
+                        "It works for you. Other people on this PC need the install step run once while they are signed in."
+                End If
                 Dim details As Spooler.PrinterDetails = Spooler.GetDetails(queueName)
                 If details IsNot Nothing AndAlso Not details.SpoolsWholeJobFirst Then
                     message &= Environment.NewLine & Environment.NewLine &
@@ -106,8 +128,41 @@ Public NotInheritable Class PrinterSetup
         End Try
     End Function
 
+    ''' <summary>
+    ''' Stops PrintBill being set up for people who sign in to this PC (administrator approval needed).
+    ''' Returns True on success; message explains the outcome either way.
+    ''' </summary>
+    Public Shared Function RemoveForEveryone(ByRef message As String) As Boolean
+        Dim script As String = "$ErrorActionPreference = 'Stop'" & Environment.NewLine & PcSetupScript.RemoveSeedText()
+        Dim encoded As String = Convert.ToBase64String(Encoding.Unicode.GetBytes(script))
+        Dim psi As New ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " & encoded) With {
+            .UseShellExecute = True,
+            .Verb = "runas",
+            .WindowStyle = ProcessWindowStyle.Hidden}
+        Try
+            Using p As Process = Process.Start(psi)
+                If p Is Nothing OrElse Not p.WaitForExit(120000) Then
+                    message = "Windows did not finish the change."
+                    Return False
+                End If
+            End Using
+        Catch ex As Win32Exception
+            message = If(ex.NativeErrorCode = 1223, "Cancelled at the Windows administrator prompt.", ex.Message)
+            Return False
+        Catch ex As Exception
+            message = ex.Message
+            Return False
+        End Try
+        If IsSetUpForEveryone Then
+            message = "Windows still starts PrintBill for everyone on this PC; the change did not go through."
+            Return False
+        End If
+        message = "PrintBill will no longer be set up for other people who sign in to this PC."
+        Return True
+    End Function
+
     ''' <summary>Doubles single quotes for use inside a PowerShell single-quoted string.</summary>
     Private Shared Function Quote(text As String) As String
-        Return If(text, "").Replace("'", "''")
+        Return PcSetupScript.Quote(text)
     End Function
 End Class

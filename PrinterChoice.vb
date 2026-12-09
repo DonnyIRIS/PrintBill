@@ -72,6 +72,21 @@ Public NotInheritable Class PrinterChoice
         End If
     End Sub
 
+    ''' <summary>
+    ''' On a PC whose Billing Printer already exists (somebody else set it up), the printer it was made from:
+    ''' the one candidate that uses the same driver. "" when none or more than one does.
+    ''' </summary>
+    Public Shared Function SuggestFor(candidates As IEnumerable(Of RealPrinter), billingDriver As String) As String
+        If String.IsNullOrWhiteSpace(billingDriver) OrElse candidates Is Nothing Then Return ""
+        Dim found As String = ""
+        For Each p In candidates
+            If Not String.Equals(If(p.Driver, "").Trim(), billingDriver.Trim(), StringComparison.OrdinalIgnoreCase) Then Continue For
+            If found.Length > 0 Then Return ""
+            found = p.Name
+        Next
+        Return found
+    End Function
+
     ''' <summary>How a billed job will reach the chosen printer, as the end of a sentence.</summary>
     Public Shared Function RouteText(printer As RealPrinter) As String
         If Not String.IsNullOrWhiteSpace(printer.Host) Then

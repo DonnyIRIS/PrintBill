@@ -123,6 +123,74 @@ Public NotInheritable Class Installer
         CreateShortcut(ShortcutPath, InstalledExe, "PrintBill - print log and billing totals")
         CreateShortcut(DesktopShortcutPath, InstalledExe, "Open the PrintBill print log and billing totals")
         SetStartWithWindows(True, InstalledExe)
+        SetDeclined(False)
+    End Sub
+
+    ' ------------------------------------------- everyone who uses this PC
+
+    Private Const OwnKey As String = "Software\PrintBill"
+    Private Const DeclinedValue As String = "Uninstalled"
+
+    ''' <summary>True when this person uninstalled PrintBill: it is then not set up for them again at sign-in.</summary>
+    Public Shared Function HasDeclined() As Boolean
+        Try
+            Using key As RegistryKey = Registry.CurrentUser.OpenSubKey(OwnKey, False)
+                If key Is Nothing Then Return False
+                Return Convert.ToString(key.GetValue(DeclinedValue)) = "1"
+            End Using
+        Catch
+            Return False
+        End Try
+    End Function
+
+    Private Shared Sub SetDeclined(declined As Boolean)
+        Try
+            If declined Then
+                Using key As RegistryKey = Registry.CurrentUser.CreateSubKey(OwnKey)
+                    key.SetValue(DeclinedValue, "1")
+                End Using
+            Else
+                Using key As RegistryKey = Registry.CurrentUser.OpenSubKey(OwnKey, True)
+                    If key IsNot Nothing Then key.DeleteValue(DeclinedValue, False)
+                End Using
+            End If
+        Catch
+            ' Only decides whether PrintBill comes back by itself for this person.
+        End Try
+    End Sub
+
+    ''' <summary>
+    ''' "PrintBill.exe /seed": started by Windows at every sign-in on a PC that was set up for everyone.
+    ''' A person who has no PrintBill yet (and did not uninstall it) gets it installed and started, already
+    ''' knowing the PC's printer and prices. For everybody else this does nothing: their own copy starts itself.
+    ''' Never shows anything; what it did is added to that person's install-log.txt.
+    ''' </summary>
+    Public Shared Sub SeedForThisUser()
+        If IsInstalled OrElse HasDeclined() Then Return
+        Dim log As New List(Of String)()
+        log.Add("PrintBill " & Updater.CurrentVersion.ToString(3) & " set up for " & Environment.UserName & " at sign-in, " & DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
+        Try
+            Directory.CreateDirectory(AppPaths.DataDir)
+            Directory.CreateDirectory(InstallDir)
+            File.Copy(CurrentExe, InstalledExe, True)
+            SetStartWithWindows(True, InstalledExe)
+            log.Add("Installed: " & InstalledExe)
+            Try
+                CreateShortcut(ShortcutPath, InstalledExe, "PrintBill - print log and billing totals")
+                CreateShortcut(DesktopShortcutPath, InstalledExe, "Open the PrintBill print log and billing totals")
+            Catch ex As Exception
+                log.Add("WARNING: The Start Menu and desktop icons could not be created (" & ex.Message & ").")
+            End Try
+            Dim psi As New ProcessStartInfo(InstalledExe, "/startup") With {.UseShellExecute = False, .WorkingDirectory = InstallDir}
+            Process.Start(psi).Dispose()
+            log.Add("Started.")
+        Catch ex As Exception
+            log.Add("ERROR: " & ex.Message)
+        End Try
+        Try
+            File.WriteAllLines(InstallLogPath, log)
+        Catch
+        End Try
     End Sub
 
     ''' <summary>Puts the "PrintBill Log" icon on this user's desktop. It opens the Print Log.</summary>
@@ -159,6 +227,8 @@ Public NotInheritable Class Installer
     ''' The database and held jobs are left alone. The caller should exit PrintBill afterwards.
     ''' </summary>
     Public Shared Sub Uninstall()
+        ' On a PC set up for everyone, remember that this person does not want it, or it would be back at the next sign-in.
+        SetDeclined(True)
         Try
             SetStartWithWindows(False)
         Catch
@@ -265,15 +335,19 @@ Public NotInheritable Class Installer
         Directory.CreateDirectory(AppPaths.DataDir)
         Dim settings As AppSettings
         Using store As New Store(AppPaths.DatabasePath)
-            settings = store.LoadSettings()
+            settings = SettingsIo.Load(store)
             options.ApplyTo(settings)
             If options.RealPrinterName IsNot Nothing Then
                 Dim chosen As RealPrinter = Spooler.Describe(options.RealPrinterName)
                 If chosen IsNot Nothing Then PrinterChoice.ApplyTo(settings, chosen)
             End If
             If options.Token IsNot Nothing Then settings.UpdateToken = Updater.Protect(options.Token)
-            store.SaveSettings(settings)
+            If Not SettingsIo.Save(store, settings) Then
+                log.Add("NOTE: The settings were saved for " & Environment.UserName & ". The PC's shared copy (" & SettingsIo.PcSettingsPath &
+                        ") belongs to another Windows user and was left as it is.")
+            End If
         End Using
+        SetDeclined(False)
         log.Add("Real printer: " & If(settings.IsConfigured, settings.TargetDescription, "(not chosen yet - PrintBill asks when it starts)"))
         log.Add("Price per page: Black & White " & settings.PriceBw.ToString("0.00##", Globalization.CultureInfo.InvariantCulture) &
                 ", Color " & settings.PriceColor.ToString("0.00##", Globalization.CultureInfo.InvariantCulture))
@@ -298,6 +372,9 @@ Public NotInheritable Class Installer
             Dim message As String = ""
             If PrinterSetup.CreateBillingPrinter(settings.BillingQueueName, driverSource.Driver, settings.ListenPort, message) Then
                 log.Add("Billing Printer: " & message.Replace(Environment.NewLine, " "))
+                If Not PrinterSetup.IsSetUpForEveryone Then
+                    log.Add("WARNING: PrintBill is set up for " & Environment.UserName & " only. Other people who sign in to this PC need this setup run once while they are signed in.")
+                End If
             Else
                 log.Add("ERROR: Billing Printer: " & message.Replace(Environment.NewLine, " "))
                 code = 4

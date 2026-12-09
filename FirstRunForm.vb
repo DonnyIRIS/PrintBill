@@ -20,6 +20,7 @@ Public Class FirstRunForm
     Private ReadOnly _all As List(Of RealPrinter)
     ''' <summary>Creates the Billing Printer; returns True when it worked and fills in a message either way.</summary>
     Private ReadOnly _createBillingPrinter As Func(Of RealPrinter, AppSettings, String)
+    Private ReadOnly _suggested As String
 
     Private ReadOnly _cboPrinter As New ComboBox()
     Private ReadOnly _chkAll As New CheckBox()
@@ -36,8 +37,10 @@ Public Class FirstRunForm
     ''' <param name="realPrinters">Printers worth offering first.</param>
     ''' <param name="allPrinters">Every installed printer, for "Show every printer".</param>
     ''' <param name="createBillingPrinter">Creates the Billing Printer for the chosen printer; returns "" when it worked, otherwise why not.</param>
+    ''' <param name="suggested">Name of the printer to start on, when this PC's existing Billing Printer points at one.</param>
     Public Sub New(settings As AppSettings, realPrinters As List(Of RealPrinter), allPrinters As List(Of RealPrinter),
-                   createBillingPrinter As Func(Of RealPrinter, AppSettings, String))
+                   createBillingPrinter As Func(Of RealPrinter, AppSettings, String), Optional suggested As String = Nothing)
+        _suggested = suggested
         _settings = settings
         _real = realPrinters
         _all = allPrinters
@@ -116,6 +119,12 @@ Public Class FirstRunForm
         If keep IsNot Nothing Then
             For i As Integer = 0 To _cboPrinter.Items.Count - 1
                 If String.Equals(DirectCast(_cboPrinter.Items(i), RealPrinter).Name, keep.Name, StringComparison.OrdinalIgnoreCase) Then _cboPrinter.SelectedIndex = i
+            Next
+        End If
+        ' A PC whose Billing Printer already exists: start on the printer it was made from.
+        If _cboPrinter.SelectedIndex < 0 AndAlso Not String.IsNullOrWhiteSpace(_suggested) Then
+            For i As Integer = 0 To _cboPrinter.Items.Count - 1
+                If String.Equals(DirectCast(_cboPrinter.Items(i), RealPrinter).Name, _suggested, StringComparison.OrdinalIgnoreCase) Then _cboPrinter.SelectedIndex = i
             Next
         End If
         ' One candidate needs no choosing.

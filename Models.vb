@@ -50,6 +50,12 @@ Public Class AppSettings
     ''' <summary>Access token for a private repository, encrypted for this Windows user. "" = none.</summary>
     Public Property UpdateToken As String = ""
 
+    ''' <summary>
+    ''' When these settings were last saved (UTC). Used to decide between a person's own copy and the PC's
+    ''' shared copy: the later one wins. DateTime.MinValue for settings saved before this was recorded.
+    ''' </summary>
+    Public Property SavedAtUtc As DateTime = DateTime.MinValue
+
     ''' <summary>True once a release target has been chosen.</summary>
     Public ReadOnly Property IsConfigured As Boolean
         Get
