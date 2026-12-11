@@ -669,7 +669,9 @@ function HandOver($label) {
     }
     if ($verdict -ne 'receiving' -and @($new | Where-Object { $_ -match 'Not receiving yet|NOT receiving|Cannot receive print jobs' }).Count -gt 0) { $verdict = 'cannot receive' }
     $new | ForEach-Object { Write-Host "    $label> $_" }
-    Get-CimInstance Win32_Process -Filter "Name like 'PrintBill%'" | ForEach-Object { Write-Host "    $label> running: $($_.Name) pid $($_.ProcessId), started $($_.CreationDate.ToString('HH:mm:ss')), $($_.CommandLine)" }
+    foreach ($running in @(Get-Process PrintBill -ErrorAction SilentlyContinue)) {
+        Write-Host "    $label> running: pid $($running.Id), started $($running.StartTime.ToString('HH:mm:ss')), answering Windows: $($running.Responding)"
+    }
     return $verdict
 }
 # The newest published release first: up to 1.7.29 it must show the fault, which proves this check catches it.
@@ -679,9 +681,19 @@ if ([version]$releaseVersion -le [version]'1.7.29') {
 } else {
     Expect ($published -eq 'receiving') "release $releaseVersion is receiving after the hand-over ($published)"
 }
+# Clear the stage for this build: the copy with the fault is closed (by force if it does not answer), and
+# its file is free only once Windows has finished removing the process.
 & $installed /stop; Start-Sleep -Seconds 4
-Get-Process PrintBill -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Copy-Item $Exe $installed -Force
+foreach ($left in @(Get-Process PrintBill -ErrorAction SilentlyContinue)) {
+    Write-Host "    still running after /stop: pid $($left.Id), answering Windows: $($left.Responding); closing it by force"
+    Stop-Process -Id $left.Id -Force -ErrorAction SilentlyContinue
+    try { $left.WaitForExit(15000) | Out-Null } catch { }
+}
+$copied = $false
+foreach ($try in 1..20) {
+    try { Copy-Item $Exe $installed -Force -ErrorAction Stop; $copied = $true; break } catch { Start-Sleep -Seconds 1 }
+}
+Expect $copied "this build was put in place of release $releaseVersion"
 $fresh = HandOver "this build"
 Expect ($fresh -eq 'receiving') "this build is receiving print jobs after the same hand-over ($fresh)"
 Expect ((RunningCopies).Count -eq 1) "and exactly one PrintBill is running"
