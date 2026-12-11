@@ -68,6 +68,15 @@ Public Class GitHubFiles
         <DataMember(Name:="branch", Order:=4, EmitDefaultValue:=False)> Public Property Branch As String
     End Class
 
+    ''' <summary>One file as GitHub answers for it: its bytes as base64, or nothing when it is over 1 MB.</summary>
+    <DataContract>
+    Private Class FileDto
+        <DataMember(Name:="sha")> Public Property Sha As String
+        <DataMember(Name:="size")> Public Property Size As Long
+        <DataMember(Name:="encoding")> Public Property Encoding As String
+        <DataMember(Name:="content")> Public Property Content As String
+    End Class
+
     <DataContract>
     Private Class WrittenDto
         <DataMember(Name:="content")> Public Property Content As EntryDto
@@ -135,17 +144,43 @@ Public Class GitHubFiles
         Return result
     End Function
 
+    ''' <summary>
+    ''' The file's bytes exactly as they were written. They are asked for as base64 inside GitHub's ordinary
+    ''' answer and never as "raw": GitHub's raw answer re-encodes bytes it takes for text in another encoding,
+    ''' which a sealed file looks like about one time in twenty, and what comes back can then not be opened.
+    ''' </summary>
     Public Function Read(path As String) As Byte() Implements IOfficeStorage.Read
         Try
-            Using response As HttpWebResponse = DirectCast(Open("GET", Url(path, True), "application/vnd.github.raw+json").GetResponse(), HttpWebResponse)
-                Using stream As Stream = response.GetResponseStream(), buffer As New MemoryStream()
-                    stream.CopyTo(buffer)
-                    Return buffer.ToArray()
-                End Using
-            End Using
+            Dim file As FileDto = GetFile(Url(path, True))
+            ' Over 1 MB GitHub leaves the content out; the same bytes are then fetched by their Sha.
+            If Not HasContent(file) AndAlso Not String.IsNullOrEmpty(file.Sha) Then file = GetFile(_apiBase & "/repos/" & _repo & "/git/blobs/" & Uri.EscapeDataString(file.Sha))
+            If Not HasContent(file) Then Throw New OfficeStorageException("GitHub's answer for a file could not be understood (no content in it).")
+            Dim bytes As Byte() = Convert.FromBase64String(file.Content)
+            If bytes.LongLength <> file.Size Then Throw New OfficeStorageException("GitHub's answer for a file was incomplete (" & bytes.Length.ToString() & " of " & file.Size.ToString() & " bytes). It will be tried again.")
+            Return bytes
         Catch ex As WebException
             Throw Explain(ex, "read")
+        Catch ex As SerializationException
+            Throw New OfficeStorageException("GitHub's answer could not be understood (" & ex.Message & ").")
+        Catch ex As FormatException
+            Throw New OfficeStorageException("GitHub's answer for a file could not be understood (" & ex.Message & ").")
         End Try
+    End Function
+
+    Private Shared Function HasContent(file As FileDto) As Boolean
+        If file Is Nothing OrElse Not String.Equals(file.Encoding, "base64", StringComparison.OrdinalIgnoreCase) Then Return False
+        Return file.Size = 0 OrElse Not String.IsNullOrEmpty(file.Content)
+    End Function
+
+    Private Function GetFile(address As String) As FileDto
+        Using response As HttpWebResponse = DirectCast(Open("GET", address, "application/vnd.github+json").GetResponse(), HttpWebResponse)
+            Using stream As Stream = response.GetResponseStream()
+                Dim serializer As New DataContractJsonSerializer(GetType(FileDto))
+                Dim file As FileDto = TryCast(serializer.ReadObject(stream), FileDto)
+                If file IsNot Nothing AndAlso file.Content Is Nothing Then file.Content = ""
+                Return file
+            End Using
+        End Using
     End Function
 
     Public Function Write(path As String, content As Byte(), knownSha As String) As String Implements IOfficeStorage.Write

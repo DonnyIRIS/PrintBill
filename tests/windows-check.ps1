@@ -452,6 +452,7 @@ try {
     $probe = Tool @('officeprobe', $keyFile) 'probe.txt'
     $probe | ForEach-Object { Write-Host "    probe> $(if ($_.Length -gt 300) { $_.Substring(0, 300) } else { $_ })" }
     Expect (@($probe | Where-Object { $_ -eq 'REOPEN same' }).Count -eq 1) "a file sent to GitHub comes back byte for byte and opens again"
+    Expect (@($probe | Where-Object { $_ -match '^UTF16 sent \d+ got \d+ same$' }).Count -eq 1) "bytes that GitHub takes for text in another encoding come back unchanged"
     Expect (@($probe | Where-Object { $_ -eq 'ROUNDS wrong=0 of 20' }).Count -eq 1) "and so do 20 more of random size, each read straight after it was written"
 
     # Pat prints, then Sam prints: each must end up seeing the other's job.

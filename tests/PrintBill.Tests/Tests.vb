@@ -1129,7 +1129,7 @@ Public Module Tests
 
     ''' <summary>
     ''' A stand-in for api.github.com on this machine that answers the three "contents" requests PrintBill makes
-    ''' the way GitHub does: folder listings, raw file bytes, and writes that need the right Sha and a good token.
+    ''' the way GitHub does: folder listings, file content (base64; re-encoded when "raw" is asked for), and writes that need the right Sha and a good token.
     ''' </summary>
     Private Class FakeGitHub
         Implements IDisposable
@@ -1184,7 +1184,7 @@ Public Module Tests
         End Sub
 
         Private Shared Function Quote(text As String) As String
-            Return """" & text.Replace("\", "\\").Replace("""", "\""") & """"
+            Return """" & text.Replace("\", "\\").Replace("""", "\""").Replace(vbLf, "\n") & """"
         End Function
 
         Private Sub Handle(context As HttpListenerContext)
@@ -1197,6 +1197,19 @@ Public Module Tests
             End If
             Const prefix As String = "/repos/office/billing/contents"
             Dim rawPath As String = Uri.UnescapeDataString(request.Url.AbsolutePath)
+            ' One blob by its Sha, always as base64 whatever its size (how GitHub hands out files over 1 MB).
+            Const blobs As String = "/repos/office/billing/git/blobs/"
+            If request.HttpMethod = "GET" AndAlso rawPath.StartsWith(blobs, StringComparison.Ordinal) Then
+                Dim wanted As String = rawPath.Substring(blobs.Length)
+                Dim found As Byte() = Storage.Files.Values.FirstOrDefault(Function(b) FakeStorage.ShaOf(b) = wanted)
+                BlobRequests += 1
+                If found Is Nothing Then
+                    Reply(context, 404, "{""message"":""Not Found""}")
+                Else
+                    Reply(context, 200, "{""sha"":" & Quote(wanted) & ",""size"":" & found.Length.ToString() & ",""encoding"":""base64"",""content"":" & Quote(Wrapped(found)) & "}")
+                End If
+                Return
+            End If
             If Not rawPath.StartsWith(prefix, StringComparison.Ordinal) Then
                 Reply(context, 404, "{""message"":""Not Found""}")
                 Return
@@ -1205,13 +1218,21 @@ Public Module Tests
             If request.HttpMethod = "GET" Then
                 LastBranch = If(request.QueryString("ref"), "")
                 If Storage.Files.ContainsKey(path) Then
+                    Dim stored As Byte() = Storage.Files(path)
                     If If(request.Headers("Accept"), "").Contains("raw") Then
+                        ' GitHub's "raw" answer is not the file: when the bytes look like text in another encoding
+                        ' (a sealed file does about one time in twenty) it re-encodes them as UTF-8. Seen on
+                        ' 2026-12-11: 260 bytes went up, 385 came down. So "raw" must never be asked for.
+                        Dim recoded As Byte() = Encoding.UTF8.GetBytes(Encoding.BigEndianUnicode.GetString(stored))
                         context.Response.StatusCode = 200
-                        context.Response.ContentType = "application/octet-stream"
-                        context.Response.OutputStream.Write(Storage.Files(path), 0, Storage.Files(path).Length)
+                        context.Response.ContentType = "application/vnd.github.raw+json; charset=utf-8"
+                        context.Response.OutputStream.Write(recoded, 0, recoded.Length)
                         context.Response.Close()
                     Else
-                        Reply(context, 200, "{""name"":" & Quote(path) & ",""type"":""file""}")
+                        ' As GitHub: base64 broken into lines, and nothing at all for a file over 1 MB.
+                        Dim big As Boolean = stored.Length > 1024 * 1024
+                        Reply(context, 200, "{""name"":" & Quote(path) & ",""type"":""file"",""sha"":" & Quote(FakeStorage.ShaOf(stored)) & ",""size"":" & stored.Length.ToString() &
+                                            ",""encoding"":" & Quote(If(big, "none", "base64")) & ",""content"":" & Quote(If(big, "", Wrapped(stored))) & "}")
                     End If
                     Return
                 End If
@@ -1245,6 +1266,18 @@ Public Module Tests
                 Reply(context, 405, "{""message"":""no""}")
             End If
         End Sub
+
+        Public BlobRequests As Integer
+
+        ''' <summary>Base64 in lines of 60 with "\n" between them, the way GitHub's answers carry file content.</summary>
+        Private Shared Function Wrapped(bytes As Byte()) As String
+            Dim text As String = Convert.ToBase64String(bytes)
+            Dim lines As New List(Of String)()
+            For i As Integer = 0 To text.Length - 1 Step 60
+                lines.Add(text.Substring(i, Math.Min(60, text.Length - i)))
+            Next
+            Return String.Join(vbLf, lines) & vbLf
+        End Function
 
         ''' <summary>The value of a string field in a small JSON body ("" when it is not there).</summary>
         Private Shared Function Field(json As String, name As String) As String
@@ -1280,6 +1313,29 @@ Public Module Tests
             CheckEq(github.LastApiVersion, "2022-11-28", "github: and which form of GitHub's requests they use")
             CheckEq(github.LastBranch, "", "github: no branch is named unless the key has one")
             Check(files.Read("logs/2026-12/abc def.pbl").SequenceEqual(content), "github: the file reads back byte for byte, even with a space in its name")
+
+            ' Bytes that GitHub would take for text in another encoding, and an empty file: both must come back exactly.
+            Dim looksLikeText As Byte() = New Byte() {&HFE, &HFF}.Concat(Encoding.BigEndianUnicode.GetBytes("PBL1 looks like UTF-16 text")).Concat(New Byte() {&HD8, 0, 0, &H41, 7}).ToArray()
+            files.Write("probe/utf16.pbl", looksLikeText, "")
+            Check(files.Read("probe/utf16.pbl").SequenceEqual(looksLikeText), "github: bytes that look like text in another encoding read back unchanged")
+            Dim random As New Random(7)
+            Dim wrong As Integer = 0
+            For i As Integer = 1 To 60
+                Dim bytes(random.Next(0, 900)) As Byte
+                random.NextBytes(bytes)
+                files.Write("probe/r" & i.ToString() & ".pbl", bytes, "")
+                If Not files.Read("probe/r" & i.ToString() & ".pbl").SequenceEqual(bytes) Then wrong += 1
+            Next
+            CheckEq(wrong, 0, "github: 60 files of random bytes read back unchanged")
+            CheckEq(github.BlobRequests, 0, "github: ordinary files take one request to read")
+            Dim large(1024 * 1024 + 5000) As Byte
+            random.NextBytes(large)
+            files.Write("probe/large.pbl", large, "")
+            Check(files.Read("probe/large.pbl").SequenceEqual(large), "github: a file over 1 MB reads back unchanged too")
+            CheckEq(github.BlobRequests, 1, "github: through GitHub's request for large files")
+            For Each name In github.Storage.Files.Keys.Where(Function(k) k.StartsWith("probe/")).ToList()
+                github.Storage.Files.Remove(name)
+            Next
 
             Dim top As List(Of RemoteEntry) = files.List("")
             Check(top.Count = 1 AndAlso top(0).IsFolder AndAlso top(0).Name = "logs", "github: the top lists the logs folder")

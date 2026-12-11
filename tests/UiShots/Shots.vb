@@ -260,6 +260,12 @@ Public Module Shots
                         probe.Add("SENT starts " & BitConverter.ToString(sealedBytes, 0, Math.Min(48, sealedBytes.Length)))
                         Dim reopened As Byte() = OfficeFiles.Open(fetched, probeKey.Code)
                         probe.Add("REOPEN " & If(reopened Is Nothing, "nothing", If(reopened.SequenceEqual(json), "same", "different")))
+                        ' Bytes GitHub takes for text in another encoding: its "raw" answer would re-encode them (that broke about 1 file in 20).
+                        Dim looksLikeText As Byte() = New Byte() {&HFE, &HFF}.Concat(Text.Encoding.BigEndianUnicode.GetBytes("PBL1 looks like UTF-16 text to GitHub")).Concat(New Byte() {&HD8, 0, 0, &H41, 7}).ToArray()
+                        Dim textName As String = "probe/" & Guid.NewGuid().ToString("N").Substring(0, 20) & OfficeFiles.Extension
+                        files.Write(textName, looksLikeText, "")
+                        Dim textBack As Byte() = files.Read(textName)
+                        probe.Add("UTF16 sent " & looksLikeText.Length.ToString() & " got " & textBack.Length.ToString() & " " & If(textBack.SequenceEqual(looksLikeText), "same", "DIFFERENT"))
                         ' The same many times over with files of random size, each read straight after it was written, as the next PC would.
                         Dim random As New Random()
                         Dim wrong As Integer = 0
