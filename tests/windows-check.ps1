@@ -452,6 +452,7 @@ try {
     $probe = Tool @('officeprobe', $keyFile) 'probe.txt'
     $probe | ForEach-Object { Write-Host "    probe> $(if ($_.Length -gt 300) { $_.Substring(0, 300) } else { $_ })" }
     Expect (@($probe | Where-Object { $_ -eq 'REOPEN same' }).Count -eq 1) "a file sent to GitHub comes back byte for byte and opens again"
+    Expect (@($probe | Where-Object { $_ -eq 'ROUNDS wrong=0 of 20' }).Count -eq 1) "and so do 20 more of random size, each read straight after it was written"
 
     # Pat prints, then Sam prints: each must end up seeing the other's job.
     $pat = Person 'Pat' 'FRONTDESK' 'Office check Pat.docx' '1.25'
@@ -467,9 +468,9 @@ try {
     Expect ($pat[0] -eq 'OK uploaded=0 downloaded=0 unreadable=0') "with nothing new, nothing is sent or fetched ($($pat[0]))"
 
     # What GitHub holds: files that say nothing without the office key.
-    $months = @(Invoke-RestMethod -Uri "$api/contents/logs?ref=$officeBranch" -Headers $gh)
+    $months = @(Invoke-RestMethod -Uri "$api/contents/logs?ref=$officeBranch" -Headers $gh | ForEach-Object { $_ })
     Expect ($months.Count -eq 1 -and $months[0].name -match '^\d{4}-\d{2}$') "the branch has one month of print logs ($($months.name -join ', '))"
-    $stored = @(Invoke-RestMethod -Uri "$api/contents/logs/$($months[0].name)?ref=$officeBranch" -Headers $gh)
+    $stored = @(Invoke-RestMethod -Uri "$api/contents/logs/$($months[0].name)?ref=$officeBranch" -Headers $gh | ForEach-Object { $_ })
     Expect ($stored.Count -eq 2) "holding one file per person ($($stored.Count))"
     Expect (@($stored | Where-Object { $_.name -notmatch '^[0-9a-f]{20}\.pbl$' }).Count -eq 0) "named without the person's or the PC's name ($($stored.name -join ', '))"
     foreach ($entry in $stored) {

@@ -39,6 +39,7 @@ Public Module Tests
         Run("asking a printer over the network", AddressOf TestPrinterProbe)
         Run("jobs PrintBill sent on", AddressOf TestSentJobs)
         Run("office key and sealed files", AddressOf TestOfficeFiles)
+        Run("office keys and files, at random", AddressOf TestOfficeRandom)
         Run("office billing between people", AddressOf TestOfficeSync)
         Run("office billing through GitHub's requests", AddressOf TestGitHubFiles)
         Run("store settings", AddressOf TestStoreSettings)
@@ -847,6 +848,26 @@ Public Module Tests
         Return New JobRecord() With {.Id = id, .PrintedAt = printedAt, .UserName = "ignored", .Computer = "ignored", .Printer = "Office LaserJet",
                                      .Document = doc, .BillingNumber = billing, .Pages = pages, .IsColor = False, .PricePerPage = 0.1D, .Total = total}
     End Function
+
+    ''' <summary>Many random keys and files: nothing about the particular bytes may stop a key or a file from being read back.</summary>
+    Private Sub TestOfficeRandom()
+        Dim random As New Random(20261211)
+        Dim keyFailures As Integer = 0, sealFailures As Integer = 0, crossOpened As Integer = 0
+        For i As Integer = 1 To 4000
+            Dim key As OfficeKey = OfficeKey.Create("Owner-" & i.ToString() & "/Repo." & random.Next(1000).ToString(), "github_pat_" & Guid.NewGuid().ToString("N"), If(i Mod 3 = 0, "ci-office-" & i.ToString(), ""))
+            Dim back As OfficeKey = OfficeKey.Parse(key.ToText())
+            If back Is Nothing OrElse Not back.Code.SequenceEqual(key.Code) OrElse back.Token <> key.Token OrElse back.Repo <> key.Repo OrElse back.Branch <> key.Branch Then keyFailures += 1
+            Dim plain(random.Next(0, 3000)) As Byte
+            random.NextBytes(plain)
+            Dim sealedBytes As Byte() = OfficeFiles.Seal(plain, key.Code)
+            Dim opened As Byte() = OfficeFiles.Open(sealedBytes, If(back Is Nothing, key.Code, back.Code))
+            If opened Is Nothing OrElse Not opened.SequenceEqual(plain) Then sealFailures += 1
+            If OfficeFiles.Open(sealedBytes, OfficeKey.Create("a/b", "t").Code) IsNot Nothing Then crossOpened += 1
+        Next
+        CheckEq(keyFailures, 0, "office random: 4000 keys all read back exactly")
+        CheckEq(sealFailures, 0, "office random: 4000 files of random bytes all open again")
+        CheckEq(crossOpened, 0, "office random: none opens with another key")
+    End Sub
 
     Private Sub TestOfficeFiles()
         ' The office key: one line of text that carries repository, token and code.

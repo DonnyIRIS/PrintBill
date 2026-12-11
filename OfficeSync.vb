@@ -33,6 +33,8 @@ Public Class OfficeSyncResult
     Public Property Downloaded As Integer
     ''' <summary>Files from other PCs that this PC's office key could not open (they were made with a different key).</summary>
     Public Property Unreadable As Integer
+    ''' <summary>For each unreadable file: its name, size and how it starts (nothing in that is secret), for finding out why.</summary>
+    Public ReadOnly Property UnreadableNotes As New List(Of String)()
     ''' <summary>"" when the round went through; otherwise what went wrong, for the person at the PC.</summary>
     Public Property Problem As String = ""
     ''' <summary>True when the token or repository is the problem: it will not get better by itself.</summary>
@@ -240,11 +242,17 @@ Public Class OfficeSync
                 present.Add(path)
                 Dim have As String = Nothing
                 If _down.TryGetValue(path, have) AndAlso have = entry.Sha AndAlso IO.File.Exists(CachePath(path)) Then Continue For
-                Dim plain As Byte() = OfficeFiles.Open(_storage.Read(path), _key.Code)
+                Dim fetched As Byte() = _storage.Read(path)
+                Dim plain As Byte() = OfficeFiles.Open(fetched, _key.Code)
                 Dim received As OfficeFile = If(plain Is Nothing, Nothing, OfficeFiles.FromJson(plain))
                 If received Is Nothing OrElse received.Month <> monthKey Then
                     ' Made with another office key, altered, or not a PrintBill file: never used.
                     result.Unreadable += 1
+                    If result.UnreadableNotes.Count < 5 Then
+                        result.UnreadableNotes.Add(path & ": " & If(fetched Is Nothing, 0, fetched.Length).ToString() & " bytes received (listed as " & entry.Size.ToString() & "), starts " &
+                            If(fetched Is Nothing OrElse fetched.Length = 0, "-", BitConverter.ToString(fetched, 0, Math.Min(12, fetched.Length))) & ", " &
+                            If(plain Is Nothing, "does not open with this key", If(received Is Nothing, "opens but is not a billing file", "is for " & received.Month)))
+                    End If
                     _down.Remove(path)
                     TryDelete(CachePath(path))
                     Continue For

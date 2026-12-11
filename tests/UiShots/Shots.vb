@@ -219,6 +219,7 @@ Public Module Shots
                             Dim sync As New OfficeSync(New GitHubFiles(officeKey, "PrintBill-check/" & Updater.CurrentVersion.ToString(3)), officeKey, args(3))
                             Dim round As OfficeSyncResult = sync.Run(own.GetJobs(Nothing, Nothing, ""), own.GetClientNames(), args(5), args(6), Updater.CurrentVersion.ToString(3), DateTime.UtcNow)
                             outLines.Add(If(round.Ok, "OK", "PROBLEM " & round.Problem) & " uploaded=" & round.Uploaded.ToString() & " downloaded=" & round.Downloaded.ToString() & " unreadable=" & round.Unreadable.ToString())
+                            outLines.AddRange(round.UnreadableNotes.Select(Function(n) "UNREADABLE " & n))
                         End Using
                         Dim got As OfficeData = OfficeSync.LoadReceived(args(3))
                         outLines.Add("RECEIVED jobs=" & got.Records.Count.ToString() & " people=" & got.People.Count.ToString() & " total=" & got.Records.Sum(Function(x) x.Total).ToString(Globalization.CultureInfo.InvariantCulture))
@@ -259,6 +260,29 @@ Public Module Shots
                         probe.Add("SENT starts " & BitConverter.ToString(sealedBytes, 0, Math.Min(48, sealedBytes.Length)))
                         Dim reopened As Byte() = OfficeFiles.Open(fetched, probeKey.Code)
                         probe.Add("REOPEN " & If(reopened Is Nothing, "nothing", If(reopened.SequenceEqual(json), "same", "different")))
+                        ' The same many times over with files of random size, each read straight after it was written, as the next PC would.
+                        Dim random As New Random()
+                        Dim wrong As Integer = 0
+                        For round As Integer = 1 To 20
+                            Dim plain(random.Next(40, 2500)) As Byte
+                            random.NextBytes(plain)
+                            Dim sent As Byte() = OfficeFiles.Seal(plain, probeKey.Code)
+                            Dim name As String = "probe/" & Guid.NewGuid().ToString("N").Substring(0, 20) & OfficeFiles.Extension
+                            files.Write(name, sent, "")
+                            Dim seen As RemoteEntry = files.List("probe").FirstOrDefault(Function(e) name.EndsWith("/" & e.Name))
+                            Dim got As Byte() = files.Read(name)
+                            If got.SequenceEqual(sent) AndAlso seen IsNot Nothing Then Continue For
+                            wrong += 1
+                            probe.Add("ROUND " & round.ToString() & " sent " & sent.Length.ToString() & " listed " & If(seen Is Nothing, "no", seen.Size.ToString()) & " got " & got.Length.ToString() &
+                                      " starts " & BitConverter.ToString(got, 0, Math.Min(40, got.Length)) & " text " & New String(Text.Encoding.ASCII.GetString(got, 0, Math.Min(160, got.Length)).Select(Function(ch) If(Char.IsControl(ch), "."c, ch)).ToArray()))
+                            For Each waitMs In {1000, 3000, 8000}
+                                Threading.Thread.Sleep(waitMs)
+                                Dim again As Byte() = files.Read(name)
+                                probe.Add("ROUND " & round.ToString() & " after " & waitMs.ToString() & " ms more: " & again.Length.ToString() & " " & If(again.SequenceEqual(sent), "same", "DIFFERENT"))
+                                If again.SequenceEqual(sent) Then Exit For
+                            Next
+                        Next
+                        probe.Add("ROUNDS wrong=" & wrong.ToString() & " of 20")
                     Catch ex As Exception
                         probe.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
