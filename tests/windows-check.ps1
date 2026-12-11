@@ -658,21 +658,24 @@ function HandOver($label) {
     $null = $p.Handle
     if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: the stand-in for the old version did not finish" }
     Write-Host "    $label> $((Get-Content $out -Raw).Trim()) (version $(VersionOf $installed))"
+    # Receiving: PrintBill says so when it starts, or a moment later once the port is free.
+    # Not receiving: it says so when it starts and has not taken it back 40 seconds later.
     $verdict = 'said nothing'
     $new = @()
-    foreach ($i in 1..35) {
+    foreach ($i in 1..20) {
         Start-Sleep -Seconds 2
         $new = @(Get-Content $activity -ErrorAction SilentlyContinue | Select-Object -Skip $before)
-        if (@($new | Where-Object { $_ -match 'Cannot receive print jobs' }).Count -gt 0) { $verdict = 'cannot receive'; break }
         if (@($new | Where-Object { $_ -match 'started for .*\. Receiving on port 9101|Receiving print jobs on port 9101' }).Count -gt 0) { $verdict = 'receiving'; break }
     }
+    if ($verdict -ne 'receiving' -and @($new | Where-Object { $_ -match 'Not receiving yet|NOT receiving|Cannot receive print jobs' }).Count -gt 0) { $verdict = 'cannot receive' }
     $new | ForEach-Object { Write-Host "    $label> $_" }
+    Get-CimInstance Win32_Process -Filter "Name like 'PrintBill%'" | ForEach-Object { Write-Host "    $label> running: $($_.Name) pid $($_.ProcessId), started $($_.CreationDate.ToString('HH:mm:ss')), $($_.CommandLine)" }
     return $verdict
 }
 # The newest published release first: up to 1.7.29 it must show the fault, which proves this check catches it.
 $published = HandOver "release $releaseVersion"
 if ([version]$releaseVersion -le [version]'1.7.29') {
-    Expect ($published -eq 'cannot receive') "release $releaseVersion shows the fault this check is for ($published)"
+    Expect ($published -eq 'cannot receive') "release $releaseVersion shows the fault this check is for: the port is in use although nothing is listening on it any more ($published)"
 } else {
     Expect ($published -eq 'receiving') "release $releaseVersion is receiving after the hand-over ($published)"
 }
