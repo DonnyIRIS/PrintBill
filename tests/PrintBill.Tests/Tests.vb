@@ -788,9 +788,11 @@ Public Module Tests
         ''' <summary>The next this-many writes are refused as "changed by another PC".</summary>
         Public ConflictsToRaise As Integer
 
+        ''' <summary>A file's Sha as Git works it out (worked out here separately from the program's own way of doing it).</summary>
         Public Shared Function ShaOf(content As Byte()) As String
             Using sha As SHA1 = SHA1.Create()
-                Return BitConverter.ToString(sha.ComputeHash(content)).Replace("-", "").ToLowerInvariant()
+                Dim whole As Byte() = Encoding.ASCII.GetBytes("blob " & content.Length.ToString() & vbNullChar).Concat(content).ToArray()
+                Return BitConverter.ToString(sha.ComputeHash(whole)).Replace("-", "").ToLowerInvariant()
             End Using
         End Function
 
@@ -824,10 +826,13 @@ Public Module Tests
             Return result
         End Function
 
-        Public Function Read(path As String) As Byte() Implements IOfficeStorage.Read
+        ''' <summary>When set, files arrive damaged (as Nothing), the way a failed check against the Sha is reported.</summary>
+        Public Damaged As Boolean
+
+        Public Function Read(path As String, sha As String) As Byte() Implements IOfficeStorage.Read
             If Failure IsNot Nothing Then Throw Failure
             Reads += 1
-            Return Files(path)
+            Return If(Damaged, Nothing, Files(path))
         End Function
 
         Public Function Write(path As String, content As Byte(), knownSha As String) As String Implements IOfficeStorage.Write
@@ -1089,6 +1094,22 @@ Public Module Tests
         r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(8))
         Check(r.Ok AndAlso r.Uploaded = 1, "office: once it works again, the job printed meanwhile is sent")
 
+        ' A file that does not arrive intact is left out this round and fetched again the next; nothing else is held up.
+        tomRows.Add(OfficeJobRow(77, "1001", 2, 0.2D, New DateTime(2026, 12, 9, 16, 0, 0), "Arrives late.pdf"))
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(8).AddMinutes(10))
+        Check(r.Ok AndAlso r.Uploaded = 1, "office: Tom sends one more job - " & r.Problem)
+        Dim hadBefore As Integer = OfficeSync.LoadReceived(danaDir).Records.Count
+        storage.Damaged = True
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(8).AddMinutes(20))
+        ' (The other office's file from above is still in the folder, and stays unreadable.)
+        Check(r.Ok AndAlso r.Unreadable = 2 AndAlso r.Downloaded = 0, "office: a file that arrives damaged is counted, not used - " & r.Unreadable.ToString() & " " & r.Problem & String.Join(" / ", r.UnreadableNotes))
+        Check(r.UnreadableNotes.Count = 2 AndAlso r.UnreadableNotes.All(Function(n) n.Contains("did not arrive intact")), "office: and the reason is recorded")
+        storage.Damaged = False
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(8).AddMinutes(35))
+        Check(r.Ok AndAlso r.Downloaded = 1 AndAlso r.Unreadable = 1, "office: it is fetched again at the next round by itself - " & r.Downloaded.ToString() & " " & r.Unreadable.ToString() & " " & String.Join(" / ", r.UnreadableNotes))
+        Check(r.UnreadableNotes.Count = 1 AndAlso r.UnreadableNotes(0).Contains("does not open with this key"), "office: while the other office's file is told apart from a damaged one")
+        Check(OfficeSync.LoadReceived(danaDir).Records.Any(Function(x) x.Document = "Arrives late.pdf"), "office: and the job is then there")
+
         ' The repository is emptied (to start over): every PC sends its own billing again by itself.
         storage.Files.Clear()
         r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(9))
@@ -1205,6 +1226,9 @@ Public Module Tests
                 BlobRequests += 1
                 If found Is Nothing Then
                     Reply(context, 404, "{""message"":""Not Found""}")
+                ElseIf DamageBlobs Then
+                    Dim spoiled As Byte() = found.Concat(New Byte() {1}).ToArray()
+                    Reply(context, 200, "{""sha"":" & Quote(wanted) & ",""size"":" & found.Length.ToString() & ",""encoding"":""base64"",""content"":" & Quote(Wrapped(spoiled)) & "}")
                 Else
                     Reply(context, 200, "{""sha"":" & Quote(wanted) & ",""size"":" & found.Length.ToString() & ",""encoding"":""base64"",""content"":" & Quote(Wrapped(found)) & "}")
                 End If
@@ -1229,10 +1253,12 @@ Public Module Tests
                         context.Response.OutputStream.Write(recoded, 0, recoded.Length)
                         context.Response.Close()
                     Else
-                        ' As GitHub: base64 broken into lines, and nothing at all for a file over 1 MB.
+                        ' As GitHub: the true Sha and size, but the content is the same re-encoded bytes as base64
+                        ' broken into lines (seen: 81 bytes stored, 47 in the answer), and nothing at all over 1 MB.
                         Dim big As Boolean = stored.Length > 1024 * 1024
+                        Dim recodedContent As Byte() = Encoding.UTF8.GetBytes(Encoding.BigEndianUnicode.GetString(stored))
                         Reply(context, 200, "{""name"":" & Quote(path) & ",""type"":""file"",""sha"":" & Quote(FakeStorage.ShaOf(stored)) & ",""size"":" & stored.Length.ToString() &
-                                            ",""encoding"":" & Quote(If(big, "none", "base64")) & ",""content"":" & Quote(If(big, "", Wrapped(stored))) & "}")
+                                            ",""encoding"":" & Quote(If(big, "none", "base64")) & ",""content"":" & Quote(If(big, "", Wrapped(recodedContent))) & "}")
                     End If
                     Return
                 End If
@@ -1268,6 +1294,8 @@ Public Module Tests
         End Sub
 
         Public BlobRequests As Integer
+        ''' <summary>When set, blobs come back with a byte too many.</summary>
+        Public DamageBlobs As Boolean
 
         ''' <summary>Base64 in lines of 60 with "\n" between them, the way GitHub's answers carry file content.</summary>
         Private Shared Function Wrapped(bytes As Byte()) As String
@@ -1312,27 +1340,33 @@ Public Module Tests
             CheckEq(github.LastAgent, "PrintBill/1.7.21", "github: requests say they come from PrintBill")
             CheckEq(github.LastApiVersion, "2022-11-28", "github: and which form of GitHub's requests they use")
             CheckEq(github.LastBranch, "", "github: no branch is named unless the key has one")
-            Check(files.Read("logs/2026-12/abc def.pbl").SequenceEqual(content), "github: the file reads back byte for byte, even with a space in its name")
+            Check(files.Read("logs/2026-12/abc def.pbl", sha).SequenceEqual(content), "github: the file reads back byte for byte, even with a space in its name")
+            CheckEq(GitHubFiles.BlobSha(New Byte() {}), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "github: an empty file's Sha is the one Git gives it")
+            CheckEq(GitHubFiles.BlobSha(Encoding.ASCII.GetBytes("hello" & vbLf)), "ce013625030ba8dba906f756967f9e9ca394464a", "github: and so is a small file's")
 
             ' Bytes that GitHub would take for text in another encoding, and an empty file: both must come back exactly.
             Dim looksLikeText As Byte() = New Byte() {&HFE, &HFF}.Concat(Encoding.BigEndianUnicode.GetBytes("PBL1 looks like UTF-16 text")).Concat(New Byte() {&HD8, 0, 0, &H41, 7}).ToArray()
-            files.Write("probe/utf16.pbl", looksLikeText, "")
-            Check(files.Read("probe/utf16.pbl").SequenceEqual(looksLikeText), "github: bytes that look like text in another encoding read back unchanged")
+            Dim textSha As String = files.Write("probe/utf16.pbl", looksLikeText, "")
+            Check(files.Read("probe/utf16.pbl", textSha).SequenceEqual(looksLikeText), "github: bytes that look like text in another encoding read back unchanged")
+            Dim before As Integer = github.BlobRequests
+            Check(files.Read("probe/utf16.pbl", "").SequenceEqual(looksLikeText), "github: also when the Sha has to be asked for first")
+            CheckEq(github.BlobRequests - before, 1, "github: the bytes always come from the blob, never from the folder answer")
+            github.DamageBlobs = True
+            Check(files.Read("probe/utf16.pbl", textSha) Is Nothing, "github: bytes that do not match the file's Sha are not handed on")
+            github.DamageBlobs = False
             Dim random As New Random(7)
             Dim wrong As Integer = 0
             For i As Integer = 1 To 60
                 Dim bytes(random.Next(0, 900)) As Byte
                 random.NextBytes(bytes)
-                files.Write("probe/r" & i.ToString() & ".pbl", bytes, "")
-                If Not files.Read("probe/r" & i.ToString() & ".pbl").SequenceEqual(bytes) Then wrong += 1
+                Dim written As String = files.Write("probe/r" & i.ToString() & ".pbl", bytes, "")
+                If Not files.Read("probe/r" & i.ToString() & ".pbl", written).SequenceEqual(bytes) Then wrong += 1
             Next
             CheckEq(wrong, 0, "github: 60 files of random bytes read back unchanged")
-            CheckEq(github.BlobRequests, 0, "github: ordinary files take one request to read")
             Dim large(1024 * 1024 + 5000) As Byte
             random.NextBytes(large)
-            files.Write("probe/large.pbl", large, "")
-            Check(files.Read("probe/large.pbl").SequenceEqual(large), "github: a file over 1 MB reads back unchanged too")
-            CheckEq(github.BlobRequests, 1, "github: through GitHub's request for large files")
+            Dim largeSha As String = files.Write("probe/large.pbl", large, "")
+            Check(files.Read("probe/large.pbl", largeSha).SequenceEqual(large), "github: a file over 1 MB reads back unchanged too")
             For Each name In github.Storage.Files.Keys.Where(Function(k) k.StartsWith("probe/")).ToList()
                 github.Storage.Files.Remove(name)
             Next
@@ -1344,7 +1378,7 @@ Public Module Tests
 
             Dim changed As Byte() = Encoding.UTF8.GetBytes("changed")
             Dim sha2 As String = files.Write("logs/2026-12/abc def.pbl", changed, sha)
-            Check(sha2 <> sha AndAlso files.Read("logs/2026-12/abc def.pbl").SequenceEqual(changed), "github: replacing a file with its current Sha works")
+            Check(sha2 <> sha AndAlso files.Read("logs/2026-12/abc def.pbl", sha2).SequenceEqual(changed), "github: replacing a file with its current Sha works")
             Dim conflict As OfficeStorageException = Nothing
             Try
                 files.Write("logs/2026-12/abc def.pbl", content, sha)

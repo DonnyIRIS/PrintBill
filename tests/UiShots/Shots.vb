@@ -254,7 +254,7 @@ Public Module Shots
                         probe.Add("WRITE sha=" & sha)
                         Dim listed As RemoteEntry = files.List("probe").FirstOrDefault(Function(e) remote.EndsWith("/" & e.Name))
                         probe.Add("LIST " & If(listed Is Nothing, "not there", "size=" & listed.Size.ToString() & " sha=" & listed.Sha & " path=" & listed.Path))
-                        Dim fetched As Byte() = files.Read(remote)
+                        Dim fetched As Byte() = If(files.Read(remote, sha), New Byte() {})
                         probe.Add("READ " & fetched.Length.ToString() & " " & If(fetched.SequenceEqual(sealedBytes), "same", "DIFFERENT"))
                         probe.Add("READ starts " & BitConverter.ToString(fetched, 0, Math.Min(48, fetched.Length)))
                         probe.Add("SENT starts " & BitConverter.ToString(sealedBytes, 0, Math.Min(48, sealedBytes.Length)))
@@ -263,8 +263,8 @@ Public Module Shots
                         ' Bytes GitHub takes for text in another encoding: its "raw" answer would re-encode them (that broke about 1 file in 20).
                         Dim looksLikeText As Byte() = New Byte() {&HFE, &HFF}.Concat(Text.Encoding.BigEndianUnicode.GetBytes("PBL1 looks like UTF-16 text to GitHub")).Concat(New Byte() {&HD8, 0, 0, &H41, 7}).ToArray()
                         Dim textName As String = "probe/" & Guid.NewGuid().ToString("N").Substring(0, 20) & OfficeFiles.Extension
-                        files.Write(textName, looksLikeText, "")
-                        Dim textBack As Byte() = files.Read(textName)
+                        Dim textSha As String = files.Write(textName, looksLikeText, "")
+                        Dim textBack As Byte() = If(files.Read(textName, textSha), New Byte() {})
                         probe.Add("UTF16 sent " & looksLikeText.Length.ToString() & " got " & textBack.Length.ToString() & " " & If(textBack.SequenceEqual(looksLikeText), "same", "DIFFERENT"))
                         ' The same many times over with files of random size, each read straight after it was written, as the next PC would.
                         Dim random As New Random()
@@ -274,16 +274,16 @@ Public Module Shots
                             random.NextBytes(plain)
                             Dim sent As Byte() = OfficeFiles.Seal(plain, probeKey.Code)
                             Dim name As String = "probe/" & Guid.NewGuid().ToString("N").Substring(0, 20) & OfficeFiles.Extension
-                            files.Write(name, sent, "")
+                            Dim sentSha As String = files.Write(name, sent, "")
                             Dim seen As RemoteEntry = files.List("probe").FirstOrDefault(Function(e) name.EndsWith("/" & e.Name))
-                            Dim got As Byte() = files.Read(name)
+                            Dim got As Byte() = If(files.Read(name, sentSha), New Byte() {})
                             If got.SequenceEqual(sent) AndAlso seen IsNot Nothing Then Continue For
                             wrong += 1
                             probe.Add("ROUND " & round.ToString() & " sent " & sent.Length.ToString() & " listed " & If(seen Is Nothing, "no", seen.Size.ToString()) & " got " & got.Length.ToString() &
                                       " starts " & BitConverter.ToString(got, 0, Math.Min(40, got.Length)) & " text " & New String(Text.Encoding.ASCII.GetString(got, 0, Math.Min(160, got.Length)).Select(Function(ch) If(Char.IsControl(ch), "."c, ch)).ToArray()))
                             For Each waitMs In {1000, 3000, 8000}
                                 Threading.Thread.Sleep(waitMs)
-                                Dim again As Byte() = files.Read(name)
+                                Dim again As Byte() = If(files.Read(name, sentSha), New Byte() {})
                                 probe.Add("ROUND " & round.ToString() & " after " & waitMs.ToString() & " ms more: " & again.Length.ToString() & " " & If(again.SequenceEqual(sent), "same", "DIFFERENT"))
                                 If again.SequenceEqual(sent) Then Exit For
                             Next

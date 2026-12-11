@@ -681,7 +681,10 @@ Public Class TrayContext
             _officeTold = ""
             If result.Uploaded > 0 OrElse result.Downloaded > 0 OrElse result.Unreadable > 0 Then
                 ActivityLog.Add("Office billing: sent " & PrintHealth.CountOf(result.Uploaded, "file") & ", received " & PrintHealth.CountOf(result.Downloaded, "file") &
-                                If(result.Unreadable > 0, ", " & PrintHealth.CountOf(result.Unreadable, "file") & " could not be read with this PC's office key", "") & ".")
+                                If(result.Unreadable > 0, ", " & PrintHealth.CountOf(result.Unreadable, "file") & " could not be read on this PC", "") & ".")
+                For Each note In result.UnreadableNotes
+                    ActivityLog.Add("Office billing, not readable: " & note)
+                Next
             End If
         Else
             ActivityLog.Add("Office billing could not be updated: " & result.Problem)
@@ -714,7 +717,7 @@ Public Class TrayContext
         If _officeLast Is Nothing Then Return "Not updated yet since PrintBill started; the first update comes a minute after starting."
         If Not _officeLast.Ok Then Return "Could not update at " & _officeLast.At.ToString("h:mm tt") & ": " & _officeLast.Problem & " What was received before is still shown."
         Return "Last updated " & PrintHealth.Ago(_officeLast.At, DateTime.Now) & " (" & _officeLast.At.ToString("h:mm tt") & "). Updates run every 15 minutes." &
-               If(_officeLast.Unreadable > 0, " " & PrintHealth.CountOf(_officeLast.Unreadable, "file") & " in the repository could not be read with this PC's office key: another PC is using a different key.", "")
+               If(_officeLast.Unreadable > 0, " " & PrintHealth.CountOf(_officeLast.Unreadable, "file") & " in the repository could not be read on this PC: most likely another PC is using a different office key. Check Printing > Copy report has the details.", "")
     End Function
 
     ''' <summary>

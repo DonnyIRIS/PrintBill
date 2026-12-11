@@ -190,8 +190,10 @@ Public Class OfficeSync
                     If Not present.Contains(sent.Substring(0, sent.LastIndexOf("/"c))) Then ownSeen(sent) = ""
                 Next
                 wanted.AddRange(months.Select(Function(m) New RemoteEntry() With {.Path = OfficeFiles.LogsFolder & "/" & m.Name, .Sha = m.Sha, .IsFolder = True}))
+                Dim unreadableBefore As Integer = result.Unreadable
                 ReceiveFolders(wanted, origin, ownSeen, result)
-                _folders(OfficeFiles.LogsFolder) = logs.Sha
+                ' With a file that could not be read, the months are looked at again next round (it may only have arrived damaged).
+                If result.Unreadable = unreadableBefore Then _folders(OfficeFiles.LogsFolder) = logs.Sha Else _folders.Remove(OfficeFiles.LogsFolder)
             End If
         Else
             ' The storage has been emptied (or never held anything): nothing received stays, and everything of this person's is sent again.
@@ -242,7 +244,7 @@ Public Class OfficeSync
                 present.Add(path)
                 Dim have As String = Nothing
                 If _down.TryGetValue(path, have) AndAlso have = entry.Sha AndAlso IO.File.Exists(CachePath(path)) Then Continue For
-                Dim fetched As Byte() = _storage.Read(path)
+                Dim fetched As Byte() = _storage.Read(path, entry.Sha)
                 Dim plain As Byte() = OfficeFiles.Open(fetched, _key.Code)
                 Dim received As OfficeFile = If(plain Is Nothing, Nothing, OfficeFiles.FromJson(plain))
                 If received Is Nothing OrElse received.Month <> monthKey Then
@@ -251,7 +253,7 @@ Public Class OfficeSync
                     If result.UnreadableNotes.Count < 5 Then
                         result.UnreadableNotes.Add(path & ": " & If(fetched Is Nothing, 0, fetched.Length).ToString() & " bytes received (listed as " & entry.Size.ToString() & "), starts " &
                             If(fetched Is Nothing OrElse fetched.Length = 0, "-", BitConverter.ToString(fetched, 0, Math.Min(12, fetched.Length))) & ", " &
-                            If(plain Is Nothing, "does not open with this key", If(received Is Nothing, "opens but is not a billing file", "is for " & received.Month)))
+                            If(fetched Is Nothing, "did not arrive intact", If(plain Is Nothing, "does not open with this key", If(received Is Nothing, "opens but is not a billing file", "is for " & received.Month))))
                     End If
                     _down.Remove(path)
                     TryDelete(CachePath(path))

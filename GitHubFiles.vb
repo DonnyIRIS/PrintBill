@@ -39,7 +39,11 @@ End Class
 Public Interface IOfficeStorage
     ''' <summary>The entries in a folder ("" for the top). An empty list when the folder does not exist.</summary>
     Function List(path As String) As List(Of RemoteEntry)
-    Function Read(path As String) As Byte()
+    ''' <summary>
+    ''' A file's bytes exactly as they were written. sha is the file's Sha from the listing ("" when not known).
+    ''' Nothing when what the storage handed over is not that file (it came back damaged or altered).
+    ''' </summary>
+    Function Read(path As String, sha As String) As Byte()
     ''' <summary>Creates or replaces a file. knownSha is the Sha of the file being replaced ("" for a new one). Returns the new Sha.</summary>
     Function Write(path As String, content As Byte(), knownSha As String) As String
 End Interface
@@ -145,19 +149,28 @@ Public Class GitHubFiles
     End Function
 
     ''' <summary>
-    ''' The file's bytes exactly as they were written. They are asked for as base64 inside GitHub's ordinary
-    ''' answer and never as "raw": GitHub's raw answer re-encodes bytes it takes for text in another encoding,
-    ''' which a sealed file looks like about one time in twenty, and what comes back can then not be opened.
+    ''' The file's bytes exactly as they were written, fetched as a Git "blob" by its Sha.
+    '''
+    ''' Not through the "contents" request, in either of its forms: GitHub re-encodes as UTF-8 any file it takes
+    ''' for text in another encoding, both in the "raw" answer and in the base64 of the ordinary one. A sealed
+    ''' file looks like such text about one time in twenty, and what came back could then not be opened (seen
+    ''' on Windows, 2026-12-11: 260 bytes sent, 385 received). A blob is handed over untouched, and because a
+    ''' file's Sha is worked out from its bytes, what arrives can be checked against it.
     ''' </summary>
-    Public Function Read(path As String) As Byte() Implements IOfficeStorage.Read
+    Public Function Read(path As String, sha As String) As Byte() Implements IOfficeStorage.Read
         Try
-            Dim file As FileDto = GetFile(Url(path, True))
-            ' Over 1 MB GitHub leaves the content out; the same bytes are then fetched by their Sha.
-            If Not HasContent(file) AndAlso Not String.IsNullOrEmpty(file.Sha) Then file = GetFile(_apiBase & "/repos/" & _repo & "/git/blobs/" & Uri.EscapeDataString(file.Sha))
-            If Not HasContent(file) Then Throw New OfficeStorageException("GitHub's answer for a file could not be understood (no content in it).")
-            Dim bytes As Byte() = Convert.FromBase64String(file.Content)
-            If bytes.LongLength <> file.Size Then Throw New OfficeStorageException("GitHub's answer for a file was incomplete (" & bytes.Length.ToString() & " of " & file.Size.ToString() & " bytes). It will be tried again.")
-            Return bytes
+            ' Without a Sha from a listing, the ordinary answer is asked for the Sha only (its content is not used).
+            If String.IsNullOrEmpty(sha) Then
+                Dim described As FileDto = GetFile(Url(path, True))
+                sha = If(described Is Nothing, "", If(described.Sha, ""))
+                If sha.Length = 0 Then Throw New OfficeStorageException("GitHub's answer for a file could not be understood (no Sha in it).")
+            End If
+            Dim blob As FileDto = GetFile(_apiBase & "/repos/" & _repo & "/git/blobs/" & Uri.EscapeDataString(sha))
+            If blob Is Nothing OrElse Not String.Equals(blob.Encoding, "base64", StringComparison.OrdinalIgnoreCase) Then
+                Throw New OfficeStorageException("GitHub's answer for a file could not be understood.")
+            End If
+            Dim bytes As Byte() = Convert.FromBase64String(blob.Content)
+            Return If(String.Equals(BlobSha(bytes), sha, StringComparison.OrdinalIgnoreCase), bytes, Nothing)
         Catch ex As WebException
             Throw Explain(ex, "read")
         Catch ex As SerializationException
@@ -167,9 +180,14 @@ Public Class GitHubFiles
         End Try
     End Function
 
-    Private Shared Function HasContent(file As FileDto) As Boolean
-        If file Is Nothing OrElse Not String.Equals(file.Encoding, "base64", StringComparison.OrdinalIgnoreCase) Then Return False
-        Return file.Size = 0 OrElse Not String.IsNullOrEmpty(file.Content)
+    ''' <summary>The Sha Git gives a file with these bytes: SHA-1 of "blob", the length, a zero byte and the bytes.</summary>
+    Public Shared Function BlobSha(content As Byte()) As String
+        Dim header As Byte() = Encoding.ASCII.GetBytes("blob " & content.Length.ToString(Globalization.CultureInfo.InvariantCulture) & ControlChars.NullChar)
+        Using sha As Security.Cryptography.SHA1 = Security.Cryptography.SHA1.Create()
+            sha.TransformBlock(header, 0, header.Length, Nothing, 0)
+            sha.TransformFinalBlock(content, 0, content.Length)
+            Return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant()
+        End Using
     End Function
 
     Private Function GetFile(address As String) As FileDto
