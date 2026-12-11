@@ -20,6 +20,7 @@ Imports System.Windows.Forms
 '''   PrintBill.exe /seed      started by Windows at sign-in on a PC set up for everyone: gives PrintBill to a person who has none yet
 '''   PrintBill.exe /check     starts PrintBill (if needed) and opens Check Printing
 '''   PrintBill.exe /recover   used by PrintBill itself after it stopped unexpectedly: waits for that copy to be gone, then starts quietly
+'''   PrintBill.exe /rolledback   used by the self-update after a new version did not start: the previous version, started again
 ''' </summary>
 Public Module Program
 
@@ -43,6 +44,7 @@ Public Module Program
         If args.Any(Function(a) String.Equals(a, "/selftest", StringComparison.OrdinalIgnoreCase)) Then
             Try
                 StartupRehearsal.Run()
+                Updater.NoteSelfTestPassed()
                 Environment.ExitCode = 0
             Catch ex As Exception
                 ' Leave the reason where the running copy can pick it up.
@@ -76,7 +78,9 @@ Public Module Program
         Dim handedOver As Boolean = args.Any(Function(a) String.Equals(a, Updater.HandOverSwitch, StringComparison.OrdinalIgnoreCase))
         Dim afterUpdate As Boolean = handedOver OrElse args.Any(Function(a) String.Equals(a, Updater.CleanStartSwitch, StringComparison.OrdinalIgnoreCase))
         ' /recover: started by a copy that hit a problem it could not carry on from; that copy is on its way out.
-        Dim recovering As Boolean = args.Any(Function(a) String.Equals(a, CrashGuard.RecoverSwitch, StringComparison.OrdinalIgnoreCase))
+        ' /rolledback: started by this same version after the newer one it had installed did not start (see UpdateSupervisor).
+        Dim rolledBack As Boolean = args.Any(Function(a) String.Equals(a, UpdateSupervisor.RolledBackSwitch, StringComparison.OrdinalIgnoreCase))
+        Dim recovering As Boolean = rolledBack OrElse args.Any(Function(a) String.Equals(a, CrashGuard.RecoverSwitch, StringComparison.OrdinalIgnoreCase))
         Dim quietStart As Boolean = afterUpdate OrElse recovering OrElse args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
 
         ' /stop: tell the running copy to shut down, and never start a new one.
@@ -123,6 +127,8 @@ Public Module Program
             ' Windows would not start it: carry on in this copy, which is better than no PrintBill at all.
             instanceLock = InstanceSignal.TakeLock(createdNew)
         End If
+        ' Set when this copy has put a newer version in its place: the version to watch start once this copy has closed.
+        Dim watchVersion As Version = Nothing
         Using instanceLock
             ' Another copy holds the lock but did not answer at once: it may be busy or still starting, so ask once more, patiently.
             If Not createdNew AndAlso InstanceSignal.Send(hello, 3000) Then Return
@@ -141,18 +147,32 @@ Public Module Program
             AddHandler Application.ThreadException, Sub(sender As Object, e As ThreadExceptionEventArgs) CrashGuard.OnScreenProblem(e.Exception)
             AddHandler AppDomain.CurrentDomain.UnhandledException,
                 Sub(sender As Object, e As UnhandledExceptionEventArgs) CrashGuard.OnFatalProblem(TryCast(e.ExceptionObject, Exception))
-            If recovering Then ActivityLog.Add("PrintBill started itself again after stopping unexpectedly.")
+            Dim notice As String = ""
+            If rolledBack Then
+                Dim skipped As Version = Updater.SkippedVersion()
+                notice = "A newer version of PrintBill" & If(skipped Is Nothing, "", " (" & skipped.ToString(3) & ")") &
+                         " did not start properly on this PC, so PrintBill went back to version " & Updater.CurrentVersion.ToString(3) & ". Printing works as before."
+                ActivityLog.Add(notice)
+            ElseIf recovering Then
+                ActivityLog.Add("PrintBill started itself again after stopping unexpectedly.")
+            End If
+            ' For the automatic checks only: a version that fails or hangs as it starts (see TestHooks).
+            TestHooks.AtStart()
 
             Dim context As TrayContext
             Try
-                context = New TrayContext(Not quietStart AndAlso Not openCheck, afterUpdate, openCheck)
+                context = New TrayContext(Not quietStart AndAlso Not openCheck, afterUpdate, openCheck, notice)
             Catch ex As Exception
                 ActivityLog.Add("PrintBill could not start: " & ex.GetType().Name & ": " & ex.Message)
                 MessageBox.Show("PrintBill could not start: " & ex.Message, "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Error)
                 Return
             End Try
             Application.Run(context)
+            watchVersion = context.SuperviseVersion
             context.Dispose()
         End Using
+        ' This copy has put a newer version in its place and has given up its windows, its port and its lock.
+        ' It stays just long enough to see the new version come up, and puts itself back if it does not.
+        If watchVersion IsNot Nothing Then UpdateSupervisor.Watch(watchVersion)
     End Sub
 End Module

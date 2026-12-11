@@ -51,10 +51,22 @@ Public Module Driver
         End Try
     End Sub
 
-    ''' <summary>A picture of the whole screen as it is right now: screen &lt;db, unused&gt; &lt;png file&gt;</summary>
-    Public Sub Screen(outPath As String)
+    ''' <summary>
+    ''' A picture of one window as it is on screen right now (only that window, not what else is on the screen):
+    ''' screen &lt;db, unused&gt; &lt;png file&gt; &lt;window title&gt;
+    ''' </summary>
+    Public Sub Screen(outPath As String, title As String)
         Try
-            Dim bounds As Rectangle = System.Windows.Forms.SystemInformation.VirtualScreen
+            Dim window As AutomationElement = AutomationElement.RootElement.FindFirst(TreeScope.Children, New PropertyCondition(AutomationElement.NameProperty, title))
+            If window Is Nothing Then
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath))
+                File.WriteAllText(outPath & ".txt", "No picture: no window named """ & title & """ is on screen.")
+                Return
+            End If
+            Dim where As System.Windows.Rect = window.Current.BoundingRectangle
+            Dim screenArea As Rectangle = System.Windows.Forms.SystemInformation.VirtualScreen
+            Dim bounds As Rectangle = Rectangle.Intersect(screenArea, New Rectangle(CInt(where.X) - 6, CInt(where.Y) - 6, CInt(where.Width) + 12, CInt(where.Height) + 12))
+            If bounds.Width <= 0 OrElse bounds.Height <= 0 Then Return
             Using picture As New Bitmap(bounds.Width, bounds.Height)
                 Using g As Graphics = Graphics.FromImage(picture)
                     g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size)
@@ -249,7 +261,8 @@ Public Module Driver
             If action = "print" Then
                 Dim box As AutomationElement = ById(window, "billing")
                 If box Is Nothing Then Throw New InvalidOperationException("the billing number box was not found")
-                TypeInto(box, billing)
+                ' "-" leaves the box empty.
+                TypeInto(box, If(billing = "-", "", billing))
                 If kind <> "none" Then
                     Dim choice As AutomationElement = ById(window, If(kind = "color", "color", "blackwhite"))
                     If choice Is Nothing Then Throw New InvalidOperationException("the " & kind & " choice was not found")

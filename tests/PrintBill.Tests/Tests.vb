@@ -36,6 +36,7 @@ Public Module Tests
         Run("stuck jobs", AddressOf TestStuckJobs)
         Run("asking the printer", AddressOf TestSnmp)
         Run("printing check", AddressOf TestHealth)
+        Run("who has the port", AddressOf TestPortHolder)
         Run("asking a printer over the network", AddressOf TestPrinterProbe)
         Run("jobs PrintBill sent on", AddressOf TestSentJobs)
         Run("office key and sealed files", AddressOf TestOfficeFiles)
@@ -65,6 +66,7 @@ Public Module Tests
         Run("clients, search and metrics", AddressOf TestClients)
         Run("monthly report", AddressOf TestMonthReport)
         Run("update rules", AddressOf TestUpdateCheck)
+        Run("update safety net", AddressOf TestUpdateSafety)
         Run("unattended setup options", AddressOf TestSetupOptions)
         Run("choosing the real printer", AddressOf TestPrinterChoice)
 
@@ -483,6 +485,38 @@ Public Module Tests
     Private Function Titles(findings As List(Of HealthFinding), level As HealthLevel) As String
         Return String.Join(" | ", findings.Where(Function(x) x.Level = level).Select(Function(x) x.Title))
     End Function
+
+    ''' <summary>"The port is in use" said in words a person can act on.</summary>
+    Private Sub TestPortHolder()
+        Dim nobody As String() = PrintHealth.DescribePortHolder(9101, Nothing)
+        Check(nobody(0) = "" AndAlso nobody(1) = "", "port holder: nothing is claimed when it is not known who has the port")
+
+        Dim other As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "Dana", .SamePerson = False})
+        Check(other(0).StartsWith("Dana is also signed in to this PC") AndAlso other(0).Contains("on Dana's screen, not here"), "port holder: another person's PrintBill is named as that - " & other(0))
+        Check(other(1).Contains("once Dana signs out of Windows") AndAlso Not other(1).Contains("change the port"), "port holder: and the advice is to sign out, not to change the port - " & other(1))
+
+        Dim unnamed As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "", .SamePerson = False})
+        Check(unnamed(0).StartsWith("Another person is also signed in to this PC") AndAlso unnamed(1).Contains("once the other person signs out"), "port holder: also when Windows does not say who it is - " & unnamed(0))
+
+        Dim own As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 77, .ProcessName = "PrintBill", .SessionId = 1, .UserName = "pat", .SamePerson = True})
+        Check(own(0) = "Another copy of PrintBill (process 77) is holding port 9101." AndAlso own(1).StartsWith("Stop PrintBill from its icon"), "port holder: a second copy of one's own - " & own(0))
+
+        Dim program As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 900, .ProcessName = "someserver", .SessionId = 0, .UserName = "SYSTEM", .SamePerson = False})
+        Check(program(0) = "Port 9101 on this PC is in use by the program ""someserver"" (process 900)." AndAlso program(1).Contains("Close that program"), "port holder: another program is named - " & program(0))
+
+        Dim ended As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 24976})
+        Check(ended(0) = "Port 9101 on this PC is still held by a program that has ended (process 24976)." AndAlso ended(1).Contains("restart this PC"), "port holder: a program that has ended - " & ended(0))
+
+        ' Check Printing uses it.
+        Dim facts As New HealthFacts() With {.ListenerRunning = False, .ListenPort = 9101, .ListenerProblem = "Port 9101 on this PC is already in use by another program (x).",
+                                              .PortHolder = New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "Dana", .SamePerson = False},
+                                              .CheckedAt = DateTime.Now, .BillingName = "Billing Printer"}
+        Dim finding As HealthFinding = PrintHealth.Evaluate(facts).First(Function(x) x.Title = "PrintBill cannot receive print jobs")
+        Check(finding.Detail.StartsWith("Dana is also signed in") AndAlso finding.Fix.Contains("signs out of Windows"), "port holder: Check Printing says who has the port and how it clears - " & finding.Detail)
+        facts.PortHolder = Nothing
+        finding = PrintHealth.Evaluate(facts).First(Function(x) x.Title = "PrintBill cannot receive print jobs")
+        Check(finding.Detail.StartsWith("Port 9101 on this PC is already in use") AndAlso finding.Fix.Contains("close the other program"), "port holder: and falls back to the plain message when that is not known")
+    End Sub
 
     Private Sub TestHealth()
         ' Everything in order.
@@ -2909,6 +2943,58 @@ Public Module Tests
         names("5008") = "Whitfield Estate"
         Return names
     End Function
+
+    ''' <summary>The pieces of the update's safety net: "I am up", the note of a version that did not start, putting the previous version back.</summary>
+    Private Sub TestUpdateSafety()
+        Dim v As New Version(1, 7, 40)
+        Dim line As String = UpdateSafety.StartedLine(v, 4321, New DateTime(2026, 12, 11, 23, 0, 0, DateTimeKind.Utc))
+        Check(line.StartsWith("1.7.40|4321|2026-12-11T23:00:00"), "safety net: the line names the version, the process and the time - " & line)
+        Check(UpdateSafety.Confirms(line, v), "safety net: it says that version is up")
+        Check(UpdateSafety.Confirms(line & vbCrLf, New Version(1, 7, 40, 0)), "safety net: also when the version is written with four parts")
+        Check(Not UpdateSafety.Confirms(line, New Version(1, 7, 41)) AndAlso Not UpdateSafety.Confirms(line, New Version(1, 7, 4)), "safety net: and says nothing about any other version")
+        Check(Not UpdateSafety.Confirms("", v) AndAlso Not UpdateSafety.Confirms(Nothing, v) AndAlso Not UpdateSafety.Confirms("1.7.40", v) AndAlso
+              Not UpdateSafety.Confirms("rubbish|x|y", v) AndAlso Not UpdateSafety.Confirms("1.7.40|4321", v) AndAlso Not UpdateSafety.Confirms(line, Nothing),
+              "safety net: an empty, cut-off or damaged line confirms nothing")
+        CheckEq(UpdateSafety.VersionOf(" 1.7.41 " & vbCrLf).ToString(3), "1.7.41", "safety net: the note of a version that did not start is read back")
+        Check(UpdateSafety.VersionOf("soon") Is Nothing AndAlso UpdateSafety.VersionOf("") Is Nothing AndAlso UpdateSafety.VersionOf(Nothing) Is Nothing AndAlso UpdateSafety.VersionOf("1.7") Is Nothing,
+              "safety net: a note that is not a full version counts as no note")
+
+        ' Putting the previous version back.
+        Dim folder As String = Path.Combine(_tmp, "putback")
+        Directory.CreateDirectory(folder)
+        Dim exe As String = Path.Combine(folder, "PrintBill.exe")
+        Dim previous As String = Path.Combine(folder, "PrintBill.old.exe")
+        Dim bad As String = Path.Combine(folder, "PrintBill.bad.exe")
+        File.WriteAllText(exe, "NEW")
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: done without a problem")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso File.ReadAllText(bad) = "NEW" AndAlso Not File.Exists(previous), "put back: the previous version has the usual name again and the new one is set aside")
+
+        ' One that was set aside earlier is replaced.
+        File.WriteAllText(exe, "NEWER")
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: a second time, with an earlier set-aside file still there")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso File.ReadAllText(bad) = "NEWER", "put back: the earlier set-aside file was replaced")
+
+        ' The new version's file never arrived under the usual name.
+        File.Delete(exe)
+        File.Delete(bad)
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: with no new program file in place")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso Not File.Exists(bad), "put back: the previous version simply takes the usual name")
+
+        ' The previous version's file is gone: nothing is touched.
+        File.WriteAllText(exe, "NEW")
+        Dim why As String = UpdateSafety.PutBack(exe, previous, bad, 2, 10)
+        Check(why.Contains("no longer there") AndAlso File.ReadAllText(exe) = "NEW" AndAlso Not File.Exists(bad), "put back: without the previous file nothing is changed - " & why)
+
+        ' The new version's file cannot be moved aside (here: something else is in the way): it stays where it is, and so does the previous one.
+        File.WriteAllText(previous, "OLD")
+        Directory.CreateDirectory(bad)
+        why = UpdateSafety.PutBack(exe, previous, bad, 2, 10)
+        Check(why.Contains("could not be moved aside") AndAlso File.ReadAllText(exe) = "NEW" AndAlso File.ReadAllText(previous) = "OLD", "put back: a new version that cannot be moved aside is left running rather than leaving no program at all - " & why)
+        Directory.Delete(bad)
+    End Sub
 
     Private Sub TestUpdateCheck()
         ' ---- repository names: only owner/name can reach a web address

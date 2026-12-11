@@ -80,6 +80,18 @@ Public Class TrayContext
     Private _updateBusy As Boolean
     ''' <summary>A downloaded, verified new version waiting for a quiet moment; Nothing when there is none.</summary>
     Private _stagedVersion As Version
+    ''' <summary>True when that version says "I am up" once it runs, so this copy can watch it start (see UpdateSupervisor).</summary>
+    Private _stagedConfirms As Boolean
+    ''' <summary>Says "I am up" a few seconds after this copy has started.</summary>
+    Private ReadOnly _startedTimer As New Timer()
+    ''' <summary>True once what the last update left behind has been looked for a second time.</summary>
+    Private _tidiedAfterUpdate As Boolean
+
+    ''' <summary>
+    ''' Set when this copy has just put a newer version in its place and is closing: the version whose start
+    ''' it should watch after it has closed. Nothing when there is nothing to watch.
+    ''' </summary>
+    Public Property SuperviseVersion As Version
     ''' <summary>What the last check found, for the Settings window.</summary>
     Private _updateStatus As String = ""
     ''' <summary>True from the moment somebody asks for an update until it has been reported or installed.</summary>
@@ -100,7 +112,8 @@ Public Class TrayContext
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>
     ''' <param name="justUpdated">True when this copy was started by the self-update, in place of the previous version.</param>
     ''' <param name="openCheck">True to open Check Printing straight away (PrintBill.exe /check).</param>
-    Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False, Optional openCheck As Boolean = False)
+    ''' <param name="notice">Something the person should be told once PrintBill is up ("" for nothing).</param>
+    Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False, Optional openCheck As Boolean = False, Optional notice As String = "")
         Directory.CreateDirectory(AppPaths.DataDir)
         ' A print log that can no longer be read must not keep PrintBill (and with it all printing) from starting:
         ' the damaged file is kept under another name and a new log is begun.
@@ -148,14 +161,16 @@ Public Class TrayContext
                                          If command = InstanceSignal.CommandStop Then Post(Sub() ExitNow())
                                          ' For the automatic checks only (the variable is set by the check, never on an office PC):
                                          ' fail the way an unexpected fault outside the windows would, to prove PrintBill comes back.
-                                         If command = "test-fault" AndAlso Environment.GetEnvironmentVariable("PRINTBILL_CHECKS") = "1" Then
+                                         If command = "test-fault" AndAlso TestHooks.Enabled Then
                                              Dim faulty As New Threading.Thread(Sub() Throw New InvalidOperationException("A fault made on purpose by the automatic checks."))
                                              faulty.IsBackground = True
                                              faulty.Start()
                                          End If
-                                         If command = "test-screen-fault" AndAlso Environment.GetEnvironmentVariable("PRINTBILL_CHECKS") = "1" Then
+                                         If command = "test-screen-fault" AndAlso TestHooks.Enabled Then
                                              Post(Sub() Throw New InvalidOperationException("A screen fault made on purpose by the automatic checks."))
                                          End If
+                                         ' Treats the file waiting as PrintBill.new.exe as a downloaded update: start-up test, swap, hand-over.
+                                         If command = "test-apply" AndAlso TestHooks.Enabled Then Post(Sub() ApplyWaitingFileForChecks())
                                      End Sub)
 
         ' Jobs left from an earlier run are asked about again.
@@ -213,6 +228,14 @@ Public Class TrayContext
             Balloon("The print log on this PC was damaged and could not be read. It was kept as " & Path.GetFileName(setAside) &
                     " and a new print log was started. Earlier jobs are not shown; tell whoever looks after PrintBill.", ToolTipIcon.Warning)
         End If
+        If Not String.IsNullOrEmpty(notice) Then Balloon(notice, ToolTipIcon.Warning)
+        ' "I am up": the version this one replaced (if any) is waiting to hear it, and puts itself back otherwise.
+        _startedTimer.Interval = UpdateSupervisor.ConfirmAfterMs
+        AddHandler _startedTimer.Tick, Sub()
+                                           _startedTimer.Stop()
+                                           If Not _exiting Then UpdateSupervisor.ConfirmStarted()
+                                       End Sub
+        _startedTimer.Start()
         _updateTimer.Interval = FirstUpdateCheckMs
         AddHandler _updateTimer.Tick, Sub() OnUpdateTimer()
         _updateTimer.Start()
@@ -249,8 +272,7 @@ Public Class TrayContext
         ElseIf Not _listenerTold AndAlso (DateTime.Now - _listenerSince).TotalSeconds >= 20 Then
             _listenerTold = True
             _retryTimer.Interval = 10000
-            ActivityLog.Add("Cannot receive print jobs: " & _listenerProblem)
-            Balloon("PrintBill cannot receive print jobs: " & _listenerProblem & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
+            TellCannotReceive()
         End If
         UpdateTray()
     End Sub
@@ -285,10 +307,24 @@ Public Class TrayContext
             _listenerProblem = ex.Message
             If Not quiet Then
                 _listenerTold = True
-                ActivityLog.Add("Cannot receive print jobs: " & ex.Message)
-                Balloon("PrintBill cannot receive print jobs: " & ex.Message & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
+                TellCannotReceive()
             End If
         End Try
+    End Sub
+
+    ''' <summary>
+    ''' Says on screen and in the activity record that print jobs cannot be received, and who has the port:
+    ''' another person signed in to this PC is something else than "another program".
+    ''' </summary>
+    Private Sub TellCannotReceive()
+        Dim holder As String() = PrintHealth.DescribePortHolder(_settings.ListenPort, PortOwner.Find(_settings.ListenPort))
+        If holder(0).Length > 0 Then
+            ActivityLog.Add("Cannot receive print jobs: " & holder(0))
+            Balloon("PrintBill cannot receive print jobs. " & holder(0) & " " & holder(1), ToolTipIcon.Error)
+        Else
+            ActivityLog.Add("Cannot receive print jobs: " & _listenerProblem)
+            Balloon("PrintBill cannot receive print jobs: " & _listenerProblem & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
+        End If
     End Sub
 
     Private Sub StopListener()
@@ -1010,6 +1046,11 @@ Public Class TrayContext
             Return
         End If
         _updateTimer.Interval = UpdateCheckEveryMs
+        If Not _tidiedAfterUpdate Then
+            ' The version this one replaced stayed a moment to see it start; its file can go now.
+            _tidiedAfterUpdate = True
+            If Installer.IsRunningInstalledCopy Then Updater.RemovePrevious()
+        End If
         If _updateBusy OrElse Not _settings.UpdateAuto Then Return
         If Not Installer.IsRunningInstalledCopy Then
             _updateStatus = "Updates are installed only into the installed copy (use Install for this user)."
@@ -1061,12 +1102,24 @@ Public Class TrayContext
                 Dim status As String
                 Dim outcome As UpdateState = UpdateState.Failed
                 Dim staged As Version = Nothing
+                Dim confirms As Boolean = False
                 Try
                     Dim token As String = Updater.Unprotect(storedToken)
                     Dim found As UpdateCheckResult = Updater.Check(repo, token)
                     status = found.Message
                     outcome = found.State
-                    If found.State = UpdateState.Available AndAlso Not manual AndAlso _refusedVersion IsNot Nothing AndAlso
+                    ' A version that was installed here and did not start is not taken again by itself; a person asking for it is.
+                    Dim skipped As Version = Updater.SkippedVersion()
+                    Dim isSkipped As Boolean = found.State = UpdateState.Available AndAlso skipped IsNot Nothing AndAlso found.NewVersion.CompareTo(skipped) = 0
+                    If isSkipped AndAlso manual Then
+                        Updater.ClearSkipped()
+                        isSkipped = False
+                    End If
+                    If isSkipped Then
+                        outcome = UpdateState.Failed
+                        status = "Version " & found.NewVersion.ToString(3) & " is available, but it did not start properly on this PC when it was installed, so PrintBill went back to version " &
+                                 Updater.CurrentVersion.ToString(3) & " and is staying on it. A later version will be installed as usual; Update Now tries version " & found.NewVersion.ToString(3) & " again."
+                    ElseIf found.State = UpdateState.Available AndAlso Not manual AndAlso _refusedVersion IsNot Nothing AndAlso
                        found.NewVersion.CompareTo(_refusedVersion) = 0 AndAlso (DateTime.Now - _refusedAt).TotalMinutes < RefusedRetryMinutes Then
                         ' The same version failed its start-up test here a short while ago: no point in fetching it every few minutes.
                         outcome = UpdateState.Failed
@@ -1075,7 +1128,7 @@ Public Class TrayContext
                     ElseIf found.State = UpdateState.Available Then
                         outcome = UpdateState.Failed
                         Updater.Download(found, repo, token, Updater.StagedPath)
-                        Dim problem As String = Updater.SelfTest(Updater.StagedPath)
+                        Dim problem As String = Updater.SelfTest(Updater.StagedPath, confirms)
                         If problem.Length > 0 Then
                             Updater.CleanUp()
                             _refusedVersion = found.NewVersion
@@ -1105,6 +1158,7 @@ Public Class TrayContext
                          Dim tell As Boolean = manual OrElse _manualUpdate
                          If staged IsNot Nothing Then
                              _stagedVersion = staged
+                             _stagedConfirms = confirms
                              _updateTimer.Stop()
                              _updateTimer.Interval = UpdateRetryIdleMs
                              _updateTimer.Start()
@@ -1179,9 +1233,31 @@ Public Class TrayContext
         End Try
         ' The new version is starting and waits for this one to close. Jobs sent in the next few
         ' seconds wait in the Windows print queue, exactly as when PrintBill is stopped.
+        ' Once closed, this copy watches the new version come up and puts itself back if it does not.
+        If _stagedConfirms Then SuperviseVersion = _stagedVersion
         ExitNow()
         Return True
     End Function
+
+    ''' <summary>
+    ''' For the automatic checks only (see TestHooks): the file waiting as PrintBill.new.exe is given its start-up
+    ''' test and installed exactly as a downloaded update is.
+    ''' </summary>
+    Private Sub ApplyWaitingFileForChecks()
+        Try
+            Dim confirms As Boolean = False
+            Dim problem As String = Updater.SelfTest(Updater.StagedPath, confirms)
+            If problem.Length > 0 Then
+                ActivityLog.Add("Update (check): not installed: " & problem & ".")
+                Return
+            End If
+            _stagedVersion = UpdateCheck.Normalize(Reflection.AssemblyName.GetAssemblyName(Updater.StagedPath).Version)
+            _stagedConfirms = confirms
+            If Not TryApplyUpdate() Then ActivityLog.Add("Update (check): not installed: PrintBill is busy.")
+        Catch ex As Exception
+            ActivityLog.Add("Update (check): not installed: " & ex.Message)
+        End Try
+    End Sub
 
     ' ------------------------------------------------------------------ exit
 
@@ -1209,6 +1285,7 @@ Public Class TrayContext
     Private Sub ExitNow()
         _exiting = True
         _retryTimer.Stop()
+        _startedTimer.Stop()
         _updateTimer.Stop()
         _watchTimer.Stop()
         _officeTimer.Stop()
@@ -1248,6 +1325,7 @@ Public Class TrayContext
         If disposing Then
             StopListener()
             _retryTimer.Dispose()
+            _startedTimer.Dispose()
             _watchTimer.Dispose()
             _officeTimer.Dispose()
             _updateTimer.Dispose()

@@ -58,11 +58,75 @@ Public NotInheritable Class Updater
     End Property
 
     ''' <summary>The previous version, kept until the new one has started.</summary>
-    Private Shared ReadOnly Property PreviousPath As String
+    Friend Shared ReadOnly Property PreviousPath As String
         Get
             Return Path.Combine(Installer.InstallDir, "PrintBill.old.exe")
         End Get
     End Property
+
+    ''' <summary>A new version that did not start on this PC and was taken out again (see UpdateSupervisor).</summary>
+    Friend Shared ReadOnly Property BadPath As String
+        Get
+            Return Path.Combine(Installer.InstallDir, "PrintBill.bad.exe")
+        End Get
+    End Property
+
+    ''' <summary>Where a running copy says "I am up" a few seconds after it started (see UpdateSupervisor).</summary>
+    Public Shared ReadOnly Property StartedPath As String
+        Get
+            Return Path.Combine(AppPaths.DataDir, "started.txt")
+        End Get
+    End Property
+
+    ''' <summary>Where a version that passed its start-up test says what it will do once installed.</summary>
+    Private Shared ReadOnly Property SelfTestPassedPath As String
+        Get
+            Return Path.Combine(AppPaths.DataDir, "selftest-passed.txt")
+        End Get
+    End Property
+
+    ''' <summary>The version that did not start on this PC and is not to be installed again by itself.</summary>
+    Private Shared ReadOnly Property SkipPath As String
+        Get
+            Return Path.Combine(AppPaths.DataDir, "update-skip.txt")
+        End Get
+    End Property
+
+    ''' <summary>What a version writes when it passes its start-up test: it says "I am up" after it is installed.</summary>
+    Private Const ConfirmsStartLine As String = "confirms-start=1"
+
+    ' ------------------------------------------------- a version that did not start here
+
+
+    ''' <summary>The version that was taken out again on this PC because it did not start; Nothing when there is none.</summary>
+    Public Shared Function SkippedVersion() As Version
+        Try
+            If Not File.Exists(SkipPath) Then Return Nothing
+            Return UpdateSafety.VersionOf(File.ReadAllText(SkipPath))
+        Catch
+            Return Nothing
+        End Try
+    End Function
+
+    Public Shared Sub SetSkipped(version As Version)
+        Try
+            Directory.CreateDirectory(AppPaths.DataDir)
+            File.WriteAllText(SkipPath, version.ToString(3))
+        Catch
+        End Try
+    End Sub
+
+    Public Shared Sub ClearSkipped()
+        TryDelete(SkipPath)
+    End Sub
+
+    ''' <summary>Called by "/selftest" when every step passed.</summary>
+    Public Shared Sub NoteSelfTestPassed()
+        Try
+            File.WriteAllText(SelfTestPassedPath, ConfirmsStartLine & Environment.NewLine & CurrentVersion.ToString(3))
+        Catch
+        End Try
+    End Sub
 
     ' ------------------------------------------------------------ the token
 
@@ -328,8 +392,20 @@ Public NotInheritable Class Updater
     ''' Returns "" when it passed, otherwise why it did not.
     ''' </summary>
     Public Shared Function SelfTest(stagedPath As String) As String
+        Dim confirmsStart As Boolean
+        Return SelfTest(stagedPath, confirmsStart)
+    End Function
+
+    ''' <summary>
+    ''' As above. confirmsStart comes back True when the tested version says "I am up" once it is installed and
+    ''' running, so that the version it replaces can wait for that and put itself back if it does not come.
+    ''' (Versions up to 1.7.35 do not, and are installed without that safety net, as before.)
+    ''' </summary>
+    Public Shared Function SelfTest(stagedPath As String, ByRef confirmsStart As Boolean) As String
+        confirmsStart = False
         Try
             TryDelete(AppPaths.SelfTestErrorPath)
+            TryDelete(SelfTestPassedPath)
             ' Started through Windows itself, so the test copy is not handed anything this copy has open.
             Dim psi As New ProcessStartInfo(stagedPath, "/selftest") With {
                 .UseShellExecute = True, .WindowStyle = ProcessWindowStyle.Hidden, .WorkingDirectory = Path.GetDirectoryName(stagedPath)}
@@ -353,6 +429,11 @@ Public NotInheritable Class Updater
                     Return "the new version failed its start-up test (code " & p.ExitCode.ToString() & If(reason.Length > 0, ": " & reason, "") & ")"
                 End If
             End Using
+            Try
+                confirmsStart = File.Exists(SelfTestPassedPath) AndAlso File.ReadAllText(SelfTestPassedPath).Contains(ConfirmsStartLine)
+            Catch
+            End Try
+            TryDelete(SelfTestPassedPath)
             Return ""
         Catch ex As Exception
             Return "the new version could not be started (" & ex.Message & ")"
@@ -375,6 +456,8 @@ Public NotInheritable Class Updater
             File.Move(previous, exe)
             Throw
         End Try
+        ' From here on only the new version's own "I am up" counts (see UpdateSupervisor).
+        TryDelete(StartedPath)
         Try
             ' Started through Windows itself (not as a child that is given this copy's open handles): see StartClean.
             Dim psi As New ProcessStartInfo(exe, HandOverSwitch) With {.UseShellExecute = True, .WorkingDirectory = Installer.InstallDir}
@@ -411,9 +494,18 @@ Public NotInheritable Class Updater
 
     ''' <summary>Removes what an earlier update left behind (the previous version, an unfinished download).</summary>
     Public Shared Sub CleanUp()
-        TryDelete(PreviousPath)
+        RemovePrevious()
         TryDelete(StagedPath)
         TryDelete(StagedPath & ".part")
+    End Sub
+
+    ''' <summary>
+    ''' Removes the previous version's program file (and one that was taken out again). The previous version
+    ''' stays alive for a moment after an update to see the new one start, so this is tried again a little later.
+    ''' </summary>
+    Public Shared Sub RemovePrevious()
+        TryDelete(PreviousPath)
+        TryDelete(BadPath)
     End Sub
 
     Private Shared Sub TryDelete(path As String)

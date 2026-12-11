@@ -99,6 +99,18 @@ Public Class StuckJob
     Public Property IsNew As Boolean
 End Class
 
+''' <summary>Who is holding the port PrintBill wants to listen on (found by PortOwner on Windows).</summary>
+Public Class PortHolderInfo
+    Public Property ProcessId As Integer
+    ''' <summary>The program's name; "" when that process is no longer running.</summary>
+    Public Property ProcessName As String = ""
+    Public Property SessionId As Integer = -1
+    ''' <summary>Who it runs as; "" when Windows would not say.</summary>
+    Public Property UserName As String = ""
+    ''' <summary>True when it belongs to the person asking.</summary>
+    Public Property SamePerson As Boolean
+End Class
+
 ''' <summary>Everything the printing check looked at. Gathered on Windows; judged by PrintHealth.Evaluate.</summary>
 Public Class HealthFacts
     Public Property Version As String = ""
@@ -107,6 +119,8 @@ Public Class HealthFacts
     Public Property CheckedAt As DateTime
     Public Property ListenerRunning As Boolean
     Public Property ListenerProblem As String = ""
+    ''' <summary>Who holds the port when PrintBill cannot have it; Nothing when not known.</summary>
+    Public Property PortHolder As PortHolderInfo
     Public Property ListenPort As Integer
     Public Property Configured As Boolean
     Public Property TargetIsWindowsPrinter As Boolean
@@ -512,6 +526,35 @@ Public Module PrintHealth
         Return r
     End Function
 
+    ''' <summary>
+    ''' Says who has the port PrintBill listens on and what to do about it: two sentences, what is the matter and
+    ''' how it clears. Both are "" when it is not known who has the port.
+    ''' </summary>
+    Public Function DescribePortHolder(port As Integer, holder As PortHolderInfo) As String()
+        If holder Is Nothing Then Return {"", ""}
+        Dim portText As String = port.ToString(CultureInfo.InvariantCulture)
+        Dim processText As String = "process " & holder.ProcessId.ToString(CultureInfo.InvariantCulture)
+        If String.IsNullOrEmpty(holder.ProcessName) Then
+            Return {"Port " & portText & " on this PC is still held by a program that has ended (" & processText & ").",
+                    "Stop PrintBill from its icon near the clock and start it again. If that does not clear it, restart this PC."}
+        End If
+        Dim isPrintBill As Boolean = holder.ProcessName.StartsWith("PrintBill", StringComparison.OrdinalIgnoreCase)
+        If isPrintBill AndAlso Not holder.SamePerson Then
+            Dim who As String = If(holder.UserName.Length > 0, holder.UserName, "Another person")
+            Dim whose As String = If(holder.UserName.Length > 0, holder.UserName & "'s", "that person's")
+            Return {who & " is also signed in to this PC, and " & If(holder.UserName.Length > 0, "their", "that person's") &
+                    " PrintBill started first. Documents printed to the Billing Printer are asked about on " & whose & " screen, not here.",
+                    "They come to this screen once " & If(holder.UserName.Length > 0, holder.UserName, "the other person") &
+                    " signs out of Windows (locking the screen or switching user is not enough), or after this PC is restarted. PrintBill keeps trying by itself."}
+        End If
+        If isPrintBill Then
+            Return {"Another copy of PrintBill (" & processText & ") is holding port " & portText & ".",
+                    "Stop PrintBill from its icon near the clock and start it again. If that does not clear it, restart this PC."}
+        End If
+        Return {"Port " & portText & " on this PC is in use by the program """ & holder.ProcessName & """ (" & processText & ").",
+                "PrintBill keeps trying by itself. Close that program, or change the port in Settings and press Create Billing Printer… again."}
+    End Function
+
     ''' <summary>Looks at everything that was gathered and says what is fine, what is wrong and what to do.</summary>
     Public Function Evaluate(f As HealthFacts) As List(Of HealthFinding)
         Dim r As New List(Of HealthFinding)()
@@ -522,9 +565,13 @@ Public Module PrintHealth
             r.Add(New HealthFinding() With {.Level = HealthLevel.Ok, .Title = "PrintBill is running and receiving print jobs",
                   .Detail = "Listening on this PC, port " & f.ListenPort.ToString(CultureInfo.InvariantCulture) & ". " & received})
         Else
+            ' Who has the port says what to do about it: another person signed in to this PC is not "another program".
+            Dim holder As String() = DescribePortHolder(f.ListenPort, f.PortHolder)
             r.Add(New HealthFinding() With {.Level = HealthLevel.Problem, .Title = "PrintBill cannot receive print jobs",
-                  .Detail = If(String.IsNullOrWhiteSpace(f.ListenerProblem), "It is not listening on port " & f.ListenPort.ToString(CultureInfo.InvariantCulture) & ".", f.ListenerProblem),
-                  .Fix = "PrintBill keeps trying by itself. If this does not clear, close the other program that uses the port, or change the port in Settings and press Create Billing Printer… again."})
+                  .Detail = If(holder(0).Length > 0, holder(0),
+                               If(String.IsNullOrWhiteSpace(f.ListenerProblem), "It is not listening on port " & f.ListenPort.ToString(CultureInfo.InvariantCulture) & ".", f.ListenerProblem)),
+                  .Fix = If(holder(1).Length > 0, holder(1),
+                            "PrintBill keeps trying by itself. If this does not clear, close the other program that uses the port, or change the port in Settings and press Create Billing Printer… again.")})
         End If
         If Not String.IsNullOrWhiteSpace(f.LastReceiveProblem) Then
             r.Add(New HealthFinding() With {.Level = HealthLevel.Warning, .Title = "A job did not arrive in one piece", .Detail = f.LastReceiveProblem,

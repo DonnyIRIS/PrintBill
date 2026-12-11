@@ -14,6 +14,8 @@
       9. the start-up test a new version must pass, run while PrintBill is running
      10. a long run of jobs, some broken off, with everything accounted for and nothing piling up
      11. a copy that says it is an older version updates itself to the newest release with nobody touching it
+     12. the safety net under an update: a new version that comes up stays, one that hangs or fails as it starts
+         is taken out again and the previous version put back
     Fails (throws) on the first thing that is not as expected.
 #>
 param(
@@ -298,6 +300,15 @@ if ($madePrinter) {
         foreach ($i in 1..40) { if (@(Get-NetTCPConnection -LocalPort 9101 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $theirs[0].ProcessId }).Count -ge 1) { break }; Start-Sleep -Milliseconds 500 }
         $owner = @(Get-NetTCPConnection -LocalPort 9101 -State Listen -ErrorAction SilentlyContinue)
         Expect ($owner.Count -ge 1 -and $owner[0].OwningProcess -eq $theirs[0].ProcessId) "the second person's PrintBill is the one receiving jobs"
+        # What the first person's PrintBill would say now if it could not have the port: who has it, in words.
+        $who = Join-Path $env:TEMP 'printbill-portowner.txt'
+        $p = Start-Process -FilePath $Harness -ArgumentList @('portowner', "`"$(Join-Path $env:TEMP 'unused.db')`"", "`"$who`"", '9101') -PassThru -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: asking who has the port did not finish" }
+        Get-Content $who | ForEach-Object { Write-Host "    $_" }
+        Expect (Select-String -Path $who -Pattern "^HOLDER PrintBill \| process $($theirs[0].ProcessId) \| user $second \| same person False$" -Quiet) "Windows says who has the port: the second person's PrintBill"
+        Expect (Select-String -Path $who -SimpleMatch "SAYS $second is also signed in to this PC, and their PrintBill started first." -Quiet) "and PrintBill would say that in words, not 'another program'"
+        Expect (Select-String -Path $who -SimpleMatch "once $second signs out of Windows" -Quiet) "with what clears it"
         $secondHold = Join-Path $secondData 'hold'
         $p = Start-Process -FilePath $Harness -ArgumentList @('sendraw', (Join-Path $env:TEMP 'unused.db'), '"Billing Printer"', "`"$sample`"") -PassThru -RedirectStandardOutput $sendOut -WorkingDirectory (Split-Path $Harness)
         $null = $p.Handle
@@ -752,8 +763,9 @@ function Drive($arguments, $seconds = 150) {
     if (-not (Test-Path $out)) { throw "FAILED: the harness wrote nothing ($($arguments[0]))" }
     return ,@(Get-Content $out)
 }
-function Picture($name) {
-    $p = Start-Process -FilePath $Harness -ArgumentList @('screen', "`"$(Join-Path $env:TEMP 'unused.db')`"", "`"$(Join-Path $shots "$name.png")`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+# A picture of one PrintBill window as it is on screen (only that window).
+function Picture($name, $title = 'PrintBill - billing number needed') {
+    $p = Start-Process -FilePath $Harness -ArgumentList @('screen', "`"$(Join-Path $env:TEMP 'unused.db')`"", "`"$(Join-Path $shots "$name.png")`"", "`"$title`"") -PassThru -WorkingDirectory (Split-Path $Harness)
     $null = $p.WaitForExit(30000)
 }
 function StartPrinter {
@@ -834,6 +846,14 @@ if ($madePrinter) {
     Expect ($code -eq 0) "setup pointed PrintBill at a stand-in printer on this PC (got $code)"
     Expect (WaitReceiving) "PrintBill is running and receiving"
     $recordsAtStart = RecordCount
+    # Who has which port, as PrintBill would say it when it cannot have its own.
+    $own = Drive @('portowner', '9101')
+    $own | ForEach-Object { Write-Host "    $_" }
+    Expect ($own[0] -match "^HOLDER PrintBill \| process $((RunningCopies)[0].Id) \| user $([regex]::Escape($env:USERNAME)) \| same person True$") "Windows names this person's own PrintBill as the one on port 9101"
+    $printerHolder = Drive @('portowner', "$printerPort")
+    $printerHolder | ForEach-Object { Write-Host "    $_" }
+    Expect ($printerHolder[0] -like 'HOLDER UiShots | *' -and $printerHolder[1] -like "SAYS Port $printerPort on this PC is in use by the program ""UiShots""*") "and another program on another port by its name"
+    Expect ((Drive @('portowner', '9177'))[0] -eq 'NOBODY') "and nobody on a port that is free"
 
     # a. black and white, with a billing number
     $doc = PrintDocument 1
@@ -862,13 +882,13 @@ if ($madePrinter) {
     Write-Host "    $record"
     Expect ($record -match '^RECORD \d+ \| PrintBill check PrintBill job 2\.txt \| 1 \| \d+ \| COLOR \| 0\.00$') "it is on the print log as color, at no charge"
 
-    # c. Print without choosing black and white or color
+    # c. Print without a billing number
     $doc = PrintDocument 3
-    $said = Answer '4712' 'none' 'print'
-    Expect ($said -like 'DONE print | prompt still open | status: Choose Black*White or Color*') "pressing Print without choosing Black & White or Color is refused ($said)"
+    $said = Answer '-' 'none' 'print'
+    Expect ($said -like 'DONE print | prompt still open | status: Enter a billing number first*') "pressing Print without a billing number is refused ($said)"
     Expect ((PrinterJobs).Count -eq 2) "and nothing was sent to the printer"
     $said = Answer '4712' 'color' 'print'
-    Expect ($said -like 'DONE print | prompt closed*') "after choosing Color it prints"
+    Expect ($said -like 'DONE print | prompt closed*') "with a billing number, and Color chosen, it prints"
     Expect (PrinterGot 3) "the printer received it"
     $record = LastRecord
     Write-Host "    $record"
@@ -952,6 +972,14 @@ if ($madePrinter) {
     Later ((StatOf $statsAfter 'threads') - (StatOf $statsBefore 'threads') -le 12) "nor threads"
     Later ((StatOf $statsAfter 'privateMB') - (StatOf $statsBefore 'privateMB') -le 60) "nor memory"
 
+    # i. a job of which neither Windows nor its own data says whether it is color: the person has to choose.
+    # (The documents above came with "black and white" from Windows, which the prompt offers ready chosen.)
+    $nohint = Start-Process -FilePath $Harness -ArgumentList @('prompt-nohint', "`"$(Join-Path $printerDir 'nohint.db')`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+    $said = Answer '4799' 'none' 'print'
+    Picture '6i-must-choose'
+    if (-not $nohint.HasExited) { $nohint.Kill() }
+    Expect ($said -like 'DONE print | prompt still open | status: Choose Black*White or Color*') "when it is not known whether a job is color, Print is refused until Black & White or Color is chosen ($said)"
+
     # ------------------------------------------------------------ 7. an unexpected stop
     Step "7. PrintBill comes back by itself after stopping unexpectedly, and stays stopped after three times in ten minutes"
     StopAndWait
@@ -967,7 +995,7 @@ if ($madePrinter) {
 
     Expect ((Drive @('signal', 'test-screen-fault'))[0] -eq 'SENT') "a fault was made in one of PrintBill's windows"
     Start-Sleep -Seconds 3
-    Picture '7-window-fault'
+    Picture '7-window-fault' 'PrintBill'
     $c = RunningCopies
     Expect ($c.Count -eq 1 -and $c[0].Id -eq $first) "PrintBill is still running, the same copy"
     Expect (@((ActivitySince $mark) | Where-Object { $_ -match 'Problem: InvalidOperationException: A screen fault made on purpose' }).Count -eq 1) "the fault is in the activity record"
@@ -1026,6 +1054,7 @@ if ($madePrinter) {
     $c = RunningCopies
     Expect ($c.Count -eq 1 -and $c[0].Id -eq $was -and (IsReceiving $was)) "the running PrintBill was left alone and is still receiving"
     Expect ((HeldNow).Count -eq 0) "and the test's own job did not land among the held jobs"
+    Expect (Select-String -Path (Join-Path $dataDir 'selftest-passed.txt') -SimpleMatch 'confirms-start=1' -Quiet) "having passed, it promises to say 'I am up' once it is installed (what the safety net of check 12 waits for)"
     Remove-Item $trial -Force -ErrorAction SilentlyContinue
 }
 
@@ -1085,6 +1114,99 @@ if ($OldExe -and $madePrinter) {
     Expect ((HeldNow).Count -eq 1) "and is held"
     StopAndWait
     Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------- 12. the safety net under an update
+# The version being replaced stays a moment to see the new one come up. Here a copy that says it is an older
+# version is handed this build as its update, three times: once as it is, once made to hang as it starts and
+# once made to fail as it starts. (The checks' switch lets them hand over a file and make those faults.)
+if ($OldExe -and $madePrinter) {
+    Step "12. An update is watched: a new version that comes up stays, one that does not is taken back"
+    $oldVersion = VersionOf $OldExe
+    $fault = Join-Path $dataDir 'test-start-fault.txt'
+    $skip = Join-Path $dataDir 'update-skip.txt'
+    $restarts = Join-Path $dataDir 'restarts.txt'
+    $waiting = Join-Path $installDir 'PrintBill.new.exe'
+    function InstallOlder {
+        StopAndWait
+        Remove-Item $fault, $skip, $restarts -Force -ErrorAction SilentlyContinue
+        # Its own look for updates is off, so nothing but this check changes it.
+        $code = Run $OldExe @('/install', '/updates:off', '/nostart') 240
+        Expect ($code -eq 0) "version $oldVersion was installed (got $code)"
+        $env:PRINTBILL_CHECKS = '1'
+        Start-Process -FilePath $installed -ArgumentList '/startup'
+        Remove-Item Env:PRINTBILL_CHECKS
+        Expect (WaitReceiving) "and is running and receiving"
+    }
+    function InstalledVersion { try { return VersionOf $installed } catch { return '' } }
+    function WaitActivity($mark, $pattern, $seconds) {
+        foreach ($i in 1..$seconds) {
+            if (@((ActivitySince $mark) | Where-Object { $_ -match $pattern }).Count -ge 1) { return $true }
+            Start-Sleep -Seconds 1
+        }
+        return $false
+    }
+
+    # a. a new version that starts as it should
+    InstallOlder
+    $mark = ActivityCount
+    $was = (RunningCopies)[0].Id
+    Copy-Item $Exe $waiting -Force
+    Expect ((Drive @('signal', 'test-apply'))[0] -eq 'SENT') "this build was handed to version $oldVersion as its update"
+    Expect (WaitReceiving 90 $was) "this build took over and is receiving"
+    Expect ((InstalledVersion) -eq $builtVersion) "the installed copy is this build ($builtVersion)"
+    Expect (WaitActivity $mark "Update: version $([regex]::Escape($builtVersion)) started properly" 60) "the version it replaced waited until it had seen this build come up"
+    (ActivitySince $mark) | ForEach-Object { Write-Host "    $_" }
+    Expect (@((ActivitySince $mark) | Where-Object { $_ -match 'did not start properly|was put back' }).Count -eq 0) "and took nothing back"
+    Expect (-not (Test-Path $skip)) "no version is noted as one to leave out"
+    $tidy = $false
+    foreach ($i in 1..50) { if (-not (Test-Path (Join-Path $installDir 'PrintBill.old.exe'))) { $tidy = $true; break }; Start-Sleep -Seconds 2 }
+    Expect $tidy "the previous version's file was removed once it had done its watching"
+    Expect ((RunningCopies).Count -eq 1) "exactly one PrintBill is running"
+    $doc = PrintDocument 60
+    $said = Answer '4760' 'bw' 'print'
+    Expect ($said -like 'DONE print | prompt closed*') "a document printed after the update is asked about and printed"
+    Expect (PrinterGot 36) "the printer received it"
+
+    # b. and c. a new version that hangs as it starts, and one that fails as it starts
+    $expected = 36
+    foreach ($way in 'hang', 'crash') {
+        Write-Host ""
+        Write-Host "  -- the new version is made to $way as it starts"
+        InstallOlder
+        $mark = ActivityCount
+        $was = (RunningCopies)[0].Id
+        Set-Content -Path $fault -Value "$builtVersion $way" -Encoding ascii
+        Copy-Item $Exe $waiting -Force
+        Expect ((Drive @('signal', 'test-apply'))[0] -eq 'SENT') "this build, made to $way as it starts, was handed to version $oldVersion as its update"
+        $began = Get-Date
+        $back = $false
+        foreach ($i in 1..110) {
+            Start-Sleep -Seconds 2
+            $c = RunningCopies
+            if ((InstalledVersion) -eq $oldVersion -and $c.Count -eq 1 -and $c[0].Id -ne $was -and (IsReceiving $c[0].Id) -and (Test-Path $skip)) { $back = $true; break }
+        }
+        $took = [int]((Get-Date) - $began).TotalSeconds
+        (ActivitySince $mark) | ForEach-Object { Write-Host "    $_" }
+        Get-Process PrintBill* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    running: $($_.ProcessName) pid $($_.Id), started $($_.StartTime.ToString('HH:mm:ss'))" }
+        Expect $back "$took seconds later version $oldVersion is back in place, running and receiving, and nothing else is left running"
+        $new = ActivitySince $mark
+        Expect (@($new | Where-Object { $_ -match "Update: version $([regex]::Escape($builtVersion)) did not start properly within \d+ seconds\. Going back to version $([regex]::Escape($oldVersion))" }).Count -eq 1) "the activity record says the new version did not start and what was done"
+        Expect (@($new | Where-Object { $_ -match "Update: version $([regex]::Escape($oldVersion)) was put back" }).Count -eq 1) "that the previous version was put back"
+        Expect (@($new | Where-Object { $_ -match "did not start properly on this PC, so PrintBill went back to version $([regex]::Escape($oldVersion))" }).Count -eq 1) "and the person at the PC is told so"
+        if ($way -eq 'crash') {
+            Expect (@($new | Where-Object { $_ -match 'PrintBill stopped unexpectedly: InvalidOperationException: A fault at start made on purpose' }).Count -ge 1) "the new version's fault is in the record too"
+        }
+        Expect ((Get-Content $skip -Raw).Trim() -eq $builtVersion) "the version that did not start is noted, so it is not installed here again by itself"
+        Expect ((InstalledVersion) -eq $oldVersion) "the installed copy is version $oldVersion"
+        $expected += 1
+        $doc = PrintDocument (60 + $expected)
+        $said = Answer "47$expected" 'bw' 'print'
+        Expect ($said -like 'DONE print | prompt closed*') "and it does its job: a document printed now is asked about and printed"
+        Expect (PrinterGot $expected) "the printer received it"
+    }
+    StopAndWait
+    Remove-Item $fault, $skip, $restarts -Force -ErrorAction SilentlyContinue
 }
 StopAndWait
 StopPrinter

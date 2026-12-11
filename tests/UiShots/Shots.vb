@@ -249,12 +249,23 @@ Public Module Shots
                 Case "signal"
                     ' Sends a word to the running PrintBill the way a second launch does: signal <db, unused> <output file> <word>
                     File.WriteAllText(args(2), If(InstanceSignal.Send(args(3), 5000), "SENT", "NOBODY LISTENING"))
+                Case "portowner"
+                    ' Who holds a port on this PC, as PrintBill would say it: portowner <db, unused> <output file> <port>
+                    Try
+                        Dim holder As PortHolderInfo = PortOwner.Find(Integer.Parse(args(3)))
+                        Dim words As String() = PrintHealth.DescribePortHolder(Integer.Parse(args(3)), holder)
+                        File.WriteAllLines(args(2), {
+                            If(holder Is Nothing, "NOBODY", "HOLDER " & holder.ProcessName & " | process " & holder.ProcessId.ToString() & " | user " & holder.UserName & " | same person " & holder.SamePerson.ToString()),
+                            "SAYS " & words(0), "ADVICE " & words(1)})
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "procstats"
                     ' What a running program holds on to: procstats <db, unused> <output file> <process id>
                     Driver.ProcStats(args(2), Integer.Parse(args(3)))
                 Case "screen"
-                    ' A picture of the screen: screen <db, unused> <png file>
-                    Driver.Screen(args(2))
+                    ' A picture of one window on the screen: screen <db, unused> <png file> <window title>
+                    Driver.Screen(args(2), args(3))
                 Case "records"
                     ' The print log of whoever runs this, oldest first: records <db, unused> <output file>
                     Try
