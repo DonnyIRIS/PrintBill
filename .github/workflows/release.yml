@@ -77,6 +77,16 @@ jobs:
         run: |
           ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN
 
+      # Pictures of the windows as Windows draws them (the checks take them), to look at after a run.
+      - name: Keep the Windows pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pictures
+          path: ${{ runner.temp }}/printbill-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Only main publishes. A run started by hand on another branch builds and checks, and stops here.
       - name: Publish the release
         if: github.ref == 'refs/heads/main'

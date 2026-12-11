@@ -50,6 +50,17 @@ Write-Host "    $top"
 Expect ($top -match '^TILESTOP=(\d+) BUTTON=(\d+) FILTERS=(\d+) ') "the window was measured"
 Expect ([int]$Matches[1] -le [int]$Matches[3] + 12) "the numbers start right under the filters ($($Matches[1]) px down; the filters are $($Matches[3]) px tall)"
 
+# Pictures of the Print Log as Windows draws it, kept with the run so they can be looked at afterwards.
+$shots = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) 'printbill-shots'
+New-Item -ItemType Directory -Path $shots -Force | Out-Null
+$shotDb = Join-Path $env:TEMP "printbill-shots-$PID.db"
+foreach ($run in @(@('seed', $shotDb), @('logshot', $shotDb, (Join-Path $shots 'print-log-jobs.png'), 'jobs'), @('logshot', $shotDb, (Join-Path $shots 'print-log-monthly-report.png'), 'report'))) {
+    $p = Start-Process -FilePath $Harness -ArgumentList ($run | ForEach-Object { "`"$_`"" }) -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: the harness did not finish ($($run[0]))" }
+}
+Expect ((Test-Path (Join-Path $shots 'print-log-monthly-report.png')) -and (Test-Path (Join-Path $shots 'print-log-jobs.png'))) "pictures of the Print Log were taken ($shots)"
+
 # ---------------------------------------------------------------- 1. unattended install
 Step "1. PrintBill.exe /install"
 $code = Run $Exe @('/install', '/bw:5', '/nosuchoption')
