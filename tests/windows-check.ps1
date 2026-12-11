@@ -649,8 +649,24 @@ if ($public) {
 # PrintBill received nothing after an update until it was restarted. Here a stand-in for such an old version
 # does exactly that, and the PrintBill it starts must end up receiving.
 Step "5. After an update PrintBill receives print jobs, also when the version it replaces passed on its open socket"
+# "/stop" with nothing running waits up to 5 seconds for a PrintBill to appear, and would then stop the very copy
+# this check is about to start. So it is waited for, until it has ended and no PrintBill is left.
+function StopAndWait {
+    $stopper = Start-Process -FilePath $installed -ArgumentList '/stop' -PassThru
+    $null = $stopper.Handle
+    if (-not $stopper.WaitForExit(20000)) { $stopper.Kill() }
+    foreach ($i in 1..20) {
+        if (@(Get-Process PrintBill -ErrorAction SilentlyContinue).Count -eq 0) { return }
+        Start-Sleep -Seconds 1
+    }
+    foreach ($left in @(Get-Process PrintBill -ErrorAction SilentlyContinue)) {
+        Write-Host "    still running after /stop: pid $($left.Id), answering Windows: $($left.Responding); closing it by force"
+        Stop-Process -Id $left.Id -Force -ErrorAction SilentlyContinue
+        try { $left.WaitForExit(15000) | Out-Null } catch { }
+    }
+}
 function HandOver($label) {
-    & $installed /stop; Start-Sleep -Seconds 4
+    StopAndWait
     $before = if (Test-Path $activity) { @(Get-Content $activity).Count } else { 0 }
     $out = Join-Path $env:TEMP 'printbill-handover.txt'
     Remove-Item $out -Force -ErrorAction SilentlyContinue
@@ -683,12 +699,7 @@ if ([version]$releaseVersion -le [version]'1.7.29') {
 }
 # Clear the stage for this build: the copy with the fault is closed (by force if it does not answer), and
 # its file is free only once Windows has finished removing the process.
-& $installed /stop; Start-Sleep -Seconds 4
-foreach ($left in @(Get-Process PrintBill -ErrorAction SilentlyContinue)) {
-    Write-Host "    still running after /stop: pid $($left.Id), answering Windows: $($left.Responding); closing it by force"
-    Stop-Process -Id $left.Id -Force -ErrorAction SilentlyContinue
-    try { $left.WaitForExit(15000) | Out-Null } catch { }
-}
+StopAndWait
 $copied = $false
 foreach ($try in 1..20) {
     try { Copy-Item $Exe $installed -Force -ErrorAction Stop; $copied = $true; break } catch { Start-Sleep -Seconds 1 }
@@ -696,9 +707,11 @@ foreach ($try in 1..20) {
 Expect $copied "this build was put in place of release $releaseVersion"
 $fresh = HandOver "this build"
 Expect ($fresh -eq 'receiving') "this build is receiving print jobs after the same hand-over ($fresh)"
-Expect ((RunningCopies).Count -eq 1) "and exactly one PrintBill is running"
-& $installed /stop
 Start-Sleep -Seconds 3
+$copies = @(Get-Process PrintBill -ErrorAction SilentlyContinue)
+$copies | ForEach-Object { Write-Host "    running: pid $($_.Id), started $($_.StartTime.ToString('HH:mm:ss'))" }
+Expect ($copies.Count -eq 1) "and exactly one PrintBill is running ($($copies.Count))"
+StopAndWait
 Expect ((RunningCopies).Count -eq 0) "/stop closes it"
 
 Write-Host ""
