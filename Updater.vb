@@ -336,14 +336,38 @@ Public NotInheritable Class Updater
             Throw
         End Try
         Try
-            Dim psi As New ProcessStartInfo(exe, "/updated") With {.UseShellExecute = False, .WorkingDirectory = Installer.InstallDir}
-            Process.Start(psi).Dispose()
+            ' Started through Windows itself (not as a child that is given this copy's open handles): see StartClean.
+            Dim psi As New ProcessStartInfo(exe, HandOverSwitch) With {.UseShellExecute = True, .WorkingDirectory = Installer.InstallDir}
+            Dim started As Process = Process.Start(psi)
+            If started IsNot Nothing Then started.Dispose()
         Catch
             TryDelete(exe)
             File.Move(previous, exe)
             Throw
         End Try
     End Sub
+
+    ''' <summary>What the version being replaced starts the new one with.</summary>
+    Public Const HandOverSwitch As String = "/updated"
+    ''' <summary>What the new version then starts itself with, afresh.</summary>
+    Public Const CleanStartSwitch As String = "/updated-clean"
+
+    ''' <summary>
+    ''' Starts this same program again through Windows itself, so that the new copy is given none of the handles
+    ''' this one has open (a program started directly by another is handed its open sockets, and the port for
+    ''' print jobs then stays "in use" for as long as it runs). False when Windows would not start it.
+    ''' </summary>
+    Public Shared Function StartClean() As Boolean
+        Try
+            Dim exe As String = Process.GetCurrentProcess().MainModule.FileName
+            Dim psi As New ProcessStartInfo(exe, CleanStartSwitch) With {.UseShellExecute = True, .WorkingDirectory = Path.GetDirectoryName(exe)}
+            Dim started As Process = Process.Start(psi)
+            If started IsNot Nothing Then started.Dispose()
+            Return True
+        Catch
+            Return False
+        End Try
+    End Function
 
     ''' <summary>Removes what an earlier update left behind (the previous version, an unfinished download).</summary>
     Public Shared Sub CleanUp()

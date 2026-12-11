@@ -14,7 +14,8 @@ Imports System.Windows.Forms
 '''   PrintBill.exe /startup   starts quietly at sign-in, tray icon only
 '''   PrintBill.exe /stop      stops the copy that is running (for scripts and administrators)
 '''   PrintBill.exe /install   sets this PC up in one go without showing a window (see SetupOptions for the choices)
-'''   PrintBill.exe /updated   used by the self-update: starts quietly once the previous version has closed
+'''   PrintBill.exe /updated   used by the self-update: waits for the previous version to close, then starts PrintBill afresh (/updated-clean)
+'''   PrintBill.exe /updated-clean   the fresh start after an update: quiet, and says which version was installed
 '''   PrintBill.exe /selftest  used by the self-update: checks this copy can start and open the database, then exits
 '''   PrintBill.exe /seed      started by Windows at sign-in on a PC set up for everyone: gives PrintBill to a person who has none yet
 '''   PrintBill.exe /check     starts PrintBill (if needed) and opens Check Printing
@@ -72,7 +73,9 @@ Public Module Program
         End If
 
         Dim openCheck As Boolean = args.Any(Function(a) String.Equals(a, "/check", StringComparison.OrdinalIgnoreCase))
-        Dim afterUpdate As Boolean = args.Any(Function(a) String.Equals(a, "/updated", StringComparison.OrdinalIgnoreCase))
+        ' /updated: started by the version that is being replaced. /updated-clean: the fresh start that follows (see below).
+        Dim handedOver As Boolean = args.Any(Function(a) String.Equals(a, Updater.HandOverSwitch, StringComparison.OrdinalIgnoreCase))
+        Dim afterUpdate As Boolean = handedOver OrElse args.Any(Function(a) String.Equals(a, Updater.CleanStartSwitch, StringComparison.OrdinalIgnoreCase))
         Dim quietStart As Boolean = afterUpdate OrElse args.Any(Function(a) String.Equals(a, "/startup", StringComparison.OrdinalIgnoreCase))
 
         ' /stop: tell the running copy to shut down, and never start a new one.
@@ -96,6 +99,18 @@ Public Module Program
                 Thread.Sleep(300)
                 instanceLock = InstanceSignal.TakeLock(createdNew)
             Loop
+        End If
+        If handedOver AndAlso createdNew Then
+            ' This copy was started by the version it replaces, and Windows gave it everything that version had
+            ' open, including the socket listening for print jobs. While this copy lives, that port therefore
+            ' counts as in use, and PrintBill could not receive a single job until it was restarted (seen in
+            ' the office on 2026-12-11, after every update). So this copy only waits for the old one to close,
+            ' starts PrintBill afresh through Windows itself, which passes nothing on, and ends.
+            If instanceLock IsNot Nothing Then instanceLock.Dispose()
+            instanceLock = Nothing
+            If Updater.StartClean() Then Return
+            ' Windows would not start it: carry on in this copy, which is better than no PrintBill at all.
+            instanceLock = InstanceSignal.TakeLock(createdNew)
         End If
         Using instanceLock
             ' Another copy holds the lock but did not answer at once: it may be busy or still starting, so ask once more, patiently.

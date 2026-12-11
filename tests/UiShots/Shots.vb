@@ -230,6 +230,19 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "inheritspawn"
+                    ' What a version before the fix did at an update: with its listening socket open, it started the new
+                    ' version as a child (which Windows hands every open socket), then closed its own socket and ended.
+                    ' inheritspawn <db, unused> <output file> <port> <PrintBill.exe to start with /updated>
+                    Try
+                        Dim held As New System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, Integer.Parse(args(3)))
+                        held.Start()
+                        Dim child As Process = Process.Start(New ProcessStartInfo(args(4), "/updated") With {.UseShellExecute = False, .WorkingDirectory = Path.GetDirectoryName(args(4))})
+                        File.WriteAllText(args(2), "SPAWNED " & child.Id.ToString())
+                        held.Stop()
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "logtop"
                     ' How far down the Print Log's numbers start, to catch empty space above them: logtop <db> <output file>
                     Dim plainLog As New LogForm(s, Function() settings, Sub() Return, Sub() Return)

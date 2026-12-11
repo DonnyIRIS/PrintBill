@@ -70,6 +70,7 @@ Public NotInheritable Class PortListener
         Catch ex As SocketException
             Throw New InvalidOperationException("Port " & _port.ToString() & " on this PC is already in use by another program (" & ex.Message & ").", ex)
         End Try
+        KeepToThisProgram(Function() l.Server)
         _listener = l
         _stopping = False
         _thread = New Thread(AddressOf AcceptLoop) With {.IsBackground = True, .Name = "PrintBill listener"}
@@ -95,6 +96,23 @@ Public NotInheritable Class PortListener
         End If
     End Sub
 
+    <Runtime.InteropServices.DllImport("kernel32.dll", SetLastError:=True)>
+    Private Shared Function SetHandleInformation(handle As IntPtr, mask As UInteger, flags As UInteger) As Boolean
+    End Function
+
+    ''' <summary>
+    ''' Stops Windows from handing this socket to programs PrintBill starts. Otherwise such a program keeps the
+    ''' port (or a print job's connection) open after PrintBill itself has closed it.
+    ''' </summary>
+    Private Shared Sub KeepToThisProgram(socket As Func(Of Socket))
+        Const HandleFlagInherit As UInteger = 1
+        Try
+            SetHandleInformation(socket().Handle, HandleFlagInherit, 0)
+        Catch
+            ' Not Windows, or not allowed: the fresh start after an update covers the case that matters.
+        End Try
+    End Sub
+
     Private Sub AcceptLoop()
         Dim l As TcpListener = _listener
         Do While Not _stopping AndAlso l IsNot Nothing
@@ -107,6 +125,7 @@ Public NotInheritable Class PortListener
                 Continue Do
             End Try
             Try
+                KeepToThisProgram(Function() client.Client)
                 _current = client
                 Receive(client)
             Catch ex As Exception

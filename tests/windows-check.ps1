@@ -643,5 +643,48 @@ if ($public) {
     Remove-Item $plain -ErrorAction SilentlyContinue
 }
 
+# ---------------------------------------------------------------- 5. the hand-over at an update
+# Versions up to 1.7.29 started the new version as a child while their own socket for print jobs was open.
+# Windows hands a child every open socket, so the port stayed "in use" for as long as the new copy ran and
+# PrintBill received nothing after an update until it was restarted. Here a stand-in for such an old version
+# does exactly that, and the PrintBill it starts must end up receiving.
+Step "5. After an update PrintBill receives print jobs, also when the version it replaces passed on its open socket"
+function HandOver($label) {
+    & $installed /stop; Start-Sleep -Seconds 4
+    $before = if (Test-Path $activity) { @(Get-Content $activity).Count } else { 0 }
+    $out = Join-Path $env:TEMP 'printbill-handover.txt'
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $Harness -ArgumentList @('inheritspawn', "`"$(Join-Path $env:TEMP 'unused.db')`"", "`"$out`"", '9101', "`"$installed`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: the stand-in for the old version did not finish" }
+    Write-Host "    $label> $((Get-Content $out -Raw).Trim()) (version $(VersionOf $installed))"
+    $verdict = 'said nothing'
+    $new = @()
+    foreach ($i in 1..35) {
+        Start-Sleep -Seconds 2
+        $new = @(Get-Content $activity -ErrorAction SilentlyContinue | Select-Object -Skip $before)
+        if (@($new | Where-Object { $_ -match 'Cannot receive print jobs' }).Count -gt 0) { $verdict = 'cannot receive'; break }
+        if (@($new | Where-Object { $_ -match 'started for .*\. Receiving on port 9101|Receiving print jobs on port 9101' }).Count -gt 0) { $verdict = 'receiving'; break }
+    }
+    $new | ForEach-Object { Write-Host "    $label> $_" }
+    return $verdict
+}
+# The newest published release first: up to 1.7.29 it must show the fault, which proves this check catches it.
+$published = HandOver "release $releaseVersion"
+if ([version]$releaseVersion -le [version]'1.7.29') {
+    Expect ($published -eq 'cannot receive') "release $releaseVersion shows the fault this check is for ($published)"
+} else {
+    Expect ($published -eq 'receiving') "release $releaseVersion is receiving after the hand-over ($published)"
+}
+& $installed /stop; Start-Sleep -Seconds 4
+Get-Process PrintBill -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Copy-Item $Exe $installed -Force
+$fresh = HandOver "this build"
+Expect ($fresh -eq 'receiving') "this build is receiving print jobs after the same hand-over ($fresh)"
+Expect ((RunningCopies).Count -eq 1) "and exactly one PrintBill is running"
+& $installed /stop
+Start-Sleep -Seconds 3
+Expect ((RunningCopies).Count -eq 0) "/stop closes it"
+
 Write-Host ""
 Write-Host "All Windows checks passed."
