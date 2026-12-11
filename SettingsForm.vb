@@ -494,7 +494,12 @@ Public Class SettingsForm
         _lblUpdateStatus.Text = "Checking…"
         Dim worker As New Threading.Thread(
             Sub()
-                Dim found As UpdateCheckResult = Updater.Check(repo, token)
+                Dim found As UpdateCheckResult
+                Try
+                    found = Updater.Check(repo, token)
+                Catch ex As Exception
+                    found = New UpdateCheckResult() With {.State = UpdateState.Failed, .Message = "The check could not be completed: " & ex.Message}
+                End Try
                 Try
                     BeginInvoke(New Action(Sub() ShowUpdateResult(found, sameSource)))
                 Catch

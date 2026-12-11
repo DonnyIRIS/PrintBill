@@ -237,6 +237,37 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "fakeprinter"
+                    ' A stand-in printer: fakeprinter <db, unused> <output file> <port> <folder> <stop file>
+                    Driver.FakePrinter(args(2), Integer.Parse(args(3)), args(4), args(5))
+                Case "answer"
+                    ' Answers the running PrintBill's billing prompt: answer <db, unused> <output file> <billing number> <bw|color|none> <print|cancel|tryagain|look> <seconds>
+                    Driver.Answer(args(2), args(3), args(4), args(5), Integer.Parse(args(6)))
+                Case "soak"
+                    ' A long run of jobs through the receiving and sending parts: soak <db, unused> <output file> <jobs>
+                    Driver.Soak(args(2), Integer.Parse(args(3)))
+                Case "signal"
+                    ' Sends a word to the running PrintBill the way a second launch does: signal <db, unused> <output file> <word>
+                    File.WriteAllText(args(2), If(InstanceSignal.Send(args(3), 5000), "SENT", "NOBODY LISTENING"))
+                Case "procstats"
+                    ' What a running program holds on to: procstats <db, unused> <output file> <process id>
+                    Driver.ProcStats(args(2), Integer.Parse(args(3)))
+                Case "screen"
+                    ' A picture of the screen: screen <db, unused> <png file>
+                    Driver.Screen(args(2))
+                Case "records"
+                    ' The print log of whoever runs this, oldest first: records <db, unused> <output file>
+                    Try
+                        Using own As New Store(AppPaths.DatabasePath)
+                            Dim rows As List(Of JobRecord) = own.GetJobs(Nothing, Nothing, "").OrderBy(Function(x) x.Id).ToList()
+                            Dim listed As New List(Of String) From {"RECORDS " & rows.Count.ToString()}
+                            listed.AddRange(rows.Select(Function(x) "RECORD " & x.Id.ToString() & " | " & x.Document & " | " & x.BillingNumber & " | " & x.Pages.ToString() & " | " &
+                                                            If(x.IsColor, "COLOR", "BW") & " | " & x.Total.ToString("0.00", Globalization.CultureInfo.InvariantCulture)))
+                            File.WriteAllLines(args(2), listed)
+                        End Using
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "inheritspawn"
                     ' What a version before the fix did at an update: with its listening socket open, it started the new
                     ' version as a child (which Windows hands every open socket), then closed its own socket and ended.

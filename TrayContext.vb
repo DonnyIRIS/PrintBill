@@ -84,6 +84,15 @@ Public Class TrayContext
     Private _updateStatus As String = ""
     ''' <summary>True from the moment somebody asks for an update until it has been reported or installed.</summary>
     Private _manualUpdate As Boolean
+    ''' <summary>The last thing written to the activity record about updates, and when (the same line is not repeated every few minutes).</summary>
+    Private _updateNoted As String = ""
+    Private _updateNotedAt As DateTime = DateTime.MinValue
+    Private ReadOnly _updateNoteGate As New Object()
+    ''' <summary>A version that failed its start-up test on this PC, when, and why: it is not downloaded again every few minutes.</summary>
+    Private _refusedVersion As Version
+    Private _refusedAt As DateTime = DateTime.MinValue
+    Private _refusedWhy As String = ""
+    Private Const RefusedRetryMinutes As Integer = 60
     Private Const FirstUpdateCheckMs As Integer = 45 * 1000
     Private Const UpdateCheckEveryMs As Integer = 5 * 60 * 1000
     Private Const UpdateRetryIdleMs As Integer = 60 * 1000
@@ -93,7 +102,11 @@ Public Class TrayContext
     ''' <param name="openCheck">True to open Check Printing straight away (PrintBill.exe /check).</param>
     Public Sub New(openLog As Boolean, Optional justUpdated As Boolean = False, Optional openCheck As Boolean = False)
         Directory.CreateDirectory(AppPaths.DataDir)
-        _store = New Store(AppPaths.DatabasePath)
+        ' A print log that can no longer be read must not keep PrintBill (and with it all printing) from starting:
+        ' the damaged file is kept under another name and a new log is begun.
+        Dim setAside As String = ""
+        _store = Store.OpenOrSetAside(AppPaths.DatabasePath, setAside)
+        If setAside.Length > 0 Then ActivityLog.Add("The print log could not be read (damaged). It was kept as " & setAside & " and a new print log was started.")
         _settings = SettingsIo.Load(_store)
         ' A PC set up before settings were shared: let the other people who use it have this working setup.
         SettingsIo.SharePcSettingsIfMissing(_settings)
@@ -133,6 +146,16 @@ Public Class TrayContext
                                          If command = InstanceSignal.CommandCheck Then Post(Sub() ShowHealth())
                                          ' PrintBill.exe /stop: shut down without asking (held jobs stay held).
                                          If command = InstanceSignal.CommandStop Then Post(Sub() ExitNow())
+                                         ' For the automatic checks only (the variable is set by the check, never on an office PC):
+                                         ' fail the way an unexpected fault outside the windows would, to prove PrintBill comes back.
+                                         If command = "test-fault" AndAlso Environment.GetEnvironmentVariable("PRINTBILL_CHECKS") = "1" Then
+                                             Dim faulty As New Threading.Thread(Sub() Throw New InvalidOperationException("A fault made on purpose by the automatic checks."))
+                                             faulty.IsBackground = True
+                                             faulty.Start()
+                                         End If
+                                         If command = "test-screen-fault" AndAlso Environment.GetEnvironmentVariable("PRINTBILL_CHECKS") = "1" Then
+                                             Post(Sub() Throw New InvalidOperationException("A screen fault made on purpose by the automatic checks."))
+                                         End If
                                      End Sub)
 
         ' Jobs left from an earlier run are asked about again.
@@ -186,6 +209,10 @@ Public Class TrayContext
         ' Self-update: tidy up after the last one, then look for a new version shortly after starting.
         If Installer.IsRunningInstalledCopy Then Updater.CleanUp()
         If justUpdated Then Balloon("PrintBill was updated to version " & Updater.CurrentVersion.ToString(3) & ".", ToolTipIcon.Info)
+        If setAside.Length > 0 Then
+            Balloon("The print log on this PC was damaged and could not be read. It was kept as " & Path.GetFileName(setAside) &
+                    " and a new print log was started. Earlier jobs are not shown; tell whoever looks after PrintBill.", ToolTipIcon.Warning)
+        End If
         _updateTimer.Interval = FirstUpdateCheckMs
         AddHandler _updateTimer.Tick, Sub() OnUpdateTimer()
         _updateTimer.Start()
@@ -241,6 +268,16 @@ Public Class TrayContext
                                                           ActivityLog.Add("Receive failed: " & message)
                                                           Balloon(message, ToolTipIcon.Warning)
                                                       End Sub)
+        ' The listening socket itself gave out: start a fresh one (the retry timer keeps at it if that fails too).
+        AddHandler l.Faulted, Sub(message) Post(Sub()
+                                                    If _exiting OrElse _listener IsNot l Then Return
+                                                    ActivityLog.Add("Receiving stopped: " & message & " Starting it again.")
+                                                    StartListener(True)
+                                                    _listenerSince = DateTime.Now
+                                                    _retryTimer.Interval = 2000
+                                                    If _listener IsNot Nothing Then ActivityLog.Add("Receiving print jobs again on port " & _settings.ListenPort.ToString() & ".")
+                                                    UpdateTray()
+                                                End Sub)
         Try
             l.Start()
             _listener = l
@@ -1029,12 +1066,21 @@ Public Class TrayContext
                     Dim found As UpdateCheckResult = Updater.Check(repo, token)
                     status = found.Message
                     outcome = found.State
-                    If found.State = UpdateState.Available Then
+                    If found.State = UpdateState.Available AndAlso Not manual AndAlso _refusedVersion IsNot Nothing AndAlso
+                       found.NewVersion.CompareTo(_refusedVersion) = 0 AndAlso (DateTime.Now - _refusedAt).TotalMinutes < RefusedRetryMinutes Then
+                        ' The same version failed its start-up test here a short while ago: no point in fetching it every few minutes.
+                        outcome = UpdateState.Failed
+                        status = "Version " & found.NewVersion.ToString(3) & " was downloaded but not installed: " & _refusedWhy & ". It will be tried again at " &
+                                 _refusedAt.AddMinutes(RefusedRetryMinutes).ToString("h:mm tt") & "; Update Now tries at once."
+                    ElseIf found.State = UpdateState.Available Then
                         outcome = UpdateState.Failed
                         Updater.Download(found, repo, token, Updater.StagedPath)
                         Dim problem As String = Updater.SelfTest(Updater.StagedPath)
                         If problem.Length > 0 Then
                             Updater.CleanUp()
+                            _refusedVersion = found.NewVersion
+                            _refusedAt = DateTime.Now
+                            _refusedWhy = problem
                             status = "Version " & found.NewVersion.ToString(3) & " was downloaded but not installed: " & problem & "."
                         Else
                             staged = found.NewVersion
@@ -1046,6 +1092,8 @@ Public Class TrayContext
                     outcome = UpdateState.Failed
                     status = "The update could not be downloaded: " & ex.Message
                 End Try
+                ' What an update did is worth a line in the record, except the usual "nothing new".
+                If outcome <> UpdateState.UpToDate Then NoteUpdate(status)
                 Dim shownStatus As String = status
                 Dim finalStatus As String = status & "  (checked " & DateTime.Now.ToString("g") & ")"
                 Dim finalOutcome As UpdateState = outcome
@@ -1077,6 +1125,20 @@ Public Class TrayContext
     End Sub
 
     ''' <summary>
+    ''' Writes a line about updates to the activity record, unless it is what was written last time and that was
+    ''' within the last six hours (a PC without a connection would otherwise add the same line every 5 minutes).
+    ''' Safe to call from any thread.
+    ''' </summary>
+    Private Sub NoteUpdate(text As String)
+        SyncLock _updateNoteGate
+            If text = _updateNoted AndAlso (DateTime.Now - _updateNotedAt).TotalHours < 6 Then Return
+            _updateNoted = text
+            _updateNotedAt = DateTime.Now
+        End SyncLock
+        ActivityLog.Add("Update: " & text)
+    End Sub
+
+    ''' <summary>
     ''' True when swapping versions would not interrupt anybody. An update somebody asked for may close
     ''' the PrintBill windows that are open, but never a print job that is arriving, waiting or being answered.
     ''' </summary>
@@ -1098,9 +1160,11 @@ Public Class TrayContext
     Private Function TryApplyUpdate() As Boolean
         If _exiting OrElse _stagedVersion Is Nothing OrElse Not IsIdleForUpdate() Then Return False
         Try
+            ActivityLog.Add("Update: installing version " & _stagedVersion.ToString(3) & " in place of " & Updater.CurrentVersion.ToString(3) & ".")
             Updater.Apply(Updater.StagedPath)
         Catch ex As Exception
             Dim failed As String = "Version " & _stagedVersion.ToString(3) & " could not be installed: " & ex.Message
+            NoteUpdate(failed)
             _updateStatus = failed
             _stagedVersion = Nothing
             _updateTimer.Interval = UpdateCheckEveryMs

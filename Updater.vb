@@ -330,9 +330,11 @@ Public NotInheritable Class Updater
     Public Shared Function SelfTest(stagedPath As String) As String
         Try
             TryDelete(AppPaths.SelfTestErrorPath)
+            ' Started through Windows itself, so the test copy is not handed anything this copy has open.
             Dim psi As New ProcessStartInfo(stagedPath, "/selftest") With {
-                .UseShellExecute = False, .CreateNoWindow = True, .WorkingDirectory = Path.GetDirectoryName(stagedPath)}
+                .UseShellExecute = True, .WindowStyle = ProcessWindowStyle.Hidden, .WorkingDirectory = Path.GetDirectoryName(stagedPath)}
             Using p As Process = Process.Start(psi)
+                If p Is Nothing Then Return "the new version could not be started for its start-up test"
                 If Not p.WaitForExit(60000) Then
                     Try
                         p.Kill()

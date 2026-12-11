@@ -108,6 +108,14 @@ Public Class PromptForm
 
         ' Billing number
         root.Controls.Add(Ui.MakeLabel("&Billing number:"), 0, 2)
+        ' Names for screen readers and for the automatic checks, which find the controls by them.
+        _cboBilling.Name = "billing"
+        _numPages.Name = "pages"
+        _optBw.Name = "blackwhite"
+        _optColor.Name = "color"
+        _btnPrint.Name = "print"
+        _btnCancel.Name = "cancel"
+        _lblStatus.Name = "status"
         _cboBilling.DropDownStyle = ComboBoxStyle.DropDown
         _cboBilling.Width = 240
         _cboBilling.MaxLength = 100

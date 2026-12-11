@@ -20,6 +20,14 @@ Public NotInheritable Class PortListener
     Public Event JobReceived(job As HeldJob)
     ''' <summary>A job was dropped part-way (Windows will send it again). Raised on a background thread.</summary>
     Public Event ReceiveFailed(message As String)
+    ''' <summary>
+    ''' The listening socket itself has stopped working (not a single connection): this listener has closed
+    ''' and a new one has to be started. Raised on a background thread.
+    ''' </summary>
+    Public Event Faulted(message As String)
+
+    ''' <summary>This many failures in a row to take a connection mean the socket is no longer usable.</summary>
+    Private Const MaxAcceptFailures As Integer = 15
 
     ''' <summary>Optional: asks Windows about the job currently printing on the Billing Printer.</summary>
     Public Property Probe As Func(Of WindowsJobInfo)
@@ -115,12 +123,22 @@ Public NotInheritable Class PortListener
 
     Private Sub AcceptLoop()
         Dim l As TcpListener = _listener
+        Dim failures As Integer = 0
         Do While Not _stopping AndAlso l IsNot Nothing
             Dim client As TcpClient
             Try
                 client = l.AcceptTcpClient()
-            Catch
+                failures = 0
+            Catch ex As Exception
                 If _stopping Then Exit Do
+                failures += 1
+                If failures >= MaxAcceptFailures Then
+                    ' The socket is dead (not just one caller): say so and stop, so that a fresh listener is started
+                    ' instead of PrintBill looking as if it were receiving while nothing can reach it.
+                    [Stop]()
+                    RaiseEvent Faulted("The port for print jobs stopped answering (" & ex.Message & ").")
+                    Exit Do
+                End If
                 Thread.Sleep(200)
                 Continue Do
             End Try
@@ -195,14 +213,45 @@ Public NotInheritable Class PortListener
         End If
 
         MergeProbe(job, windowsJobId)
-        File.Move(partPath, job.DataPath)
+        ' Windows has handed the whole job over and will not send it again, so from here on nothing may
+        ' make PrintBill lose it or keep quiet about it.
+        If Not MoveIntoPlace(partPath, job.DataPath) Then
+            TryDelete(partPath)
+            Throw New IOException("A print job arrived but could not be kept (the hold folder would not take the file). Please print it again.")
+        End If
         job.Bytes = total
         job.ReceivedAt = DateTime.Now
-        job.Analysis = JobAnalyzer.Analyze(job.DataPath)
-        If String.IsNullOrWhiteSpace(job.Owner) AndAlso job.Analysis IsNot Nothing Then job.Owner = job.Analysis.UserName
-        _queue.SaveInfo(job)
+        Try
+            job.Analysis = JobAnalyzer.Analyze(job.DataPath)
+            If String.IsNullOrWhiteSpace(job.Owner) AndAlso job.Analysis IsNot Nothing Then job.Owner = job.Analysis.UserName
+        Catch
+            ' Reading the pages out of the job is a convenience; the prompt then asks for them.
+        End Try
+        Try
+            _queue.SaveInfo(job)
+        Catch
+            ' Only the document name for a later restart is lost; the job itself is on disk.
+        End Try
         RaiseEvent JobReceived(job)
     End Sub
+
+    ''' <summary>
+    ''' Gives a received job its final name. Tried for three seconds, because a virus scanner looking at the
+    ''' file that was just written can hold it for a moment.
+    ''' </summary>
+    Private Shared Function MoveIntoPlace(partPath As String, dataPath As String) As Boolean
+        For attempt As Integer = 1 To 15
+            Try
+                File.Move(partPath, dataPath)
+                Return True
+            Catch ex As IOException
+                Thread.Sleep(200)
+            Catch ex As UnauthorizedAccessException
+                Thread.Sleep(200)
+            End Try
+        Next
+        Return False
+    End Function
 
     ''' <summary>
     ''' Adds what Windows currently says about the job. windowsJobId remembers which Windows job

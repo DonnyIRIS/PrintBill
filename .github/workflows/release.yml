@@ -52,6 +52,18 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Building PrintBill $version"
 
+      # The same program once more, saying it is an older version. The Windows checks install it and leave it
+      # alone, to see it update itself to the newest release exactly as an office PC does.
+      - name: Build a copy that says it is an older version
+        shell: pwsh
+        run: |
+          $old = "1.0.$env:GITHUB_RUN_NUMBER"
+          dotnet build PrintBill.vbproj -c Release "-p:Version=$old" -o "$env:RUNNER_TEMP\printbill-old"
+          if ($LASTEXITCODE -ne 0) { throw "The older-version copy did not build" }
+          $built = [System.Reflection.AssemblyName]::GetAssemblyName("$env:RUNNER_TEMP\printbill-old\PrintBill.exe").Version.ToString(3)
+          if ($built -ne $old) { throw "The older-version copy says $built, expected $old" }
+          Write-Host "Built a copy that says it is version $built"
+
       - name: Build
         shell: pwsh
         run: dotnet build PrintBill.sln -c Release "-p:Version=$env:VERSION"
@@ -68,14 +80,25 @@ jobs:
         shell: pwsh
         run: dotnet build tests/UiShots -c Release
 
-      # Real Windows: unattended install, the install script, and the self-update swap on a running copy.
-      # A failure here stops the release, so a version that cannot install or update itself never reaches a PC.
-      - name: Check install and self-update on Windows
+      # Real Windows: unattended install, the install script, the self-update, and PrintBill used the way a person
+      # and a printer use it (a document is printed, the prompt is answered on screen, a stand-in printer receives it).
+      # A failure here stops the release, so a version that cannot install, update itself or print never reaches a PC.
+      - name: Check install, self-update and printing on Windows
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN
+          ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN -OldExe "$env:RUNNER_TEMP\printbill-old\PrintBill.exe"
+
+      # What was on the screen during the checks (the billing prompt, the message when the printer is off).
+      - name: Keep the pictures taken during the checks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-pictures
+          path: ${{ runner.temp }}/printbill-shots
+          if-no-files-found: ignore
+          retention-days: 14
 
       # Only main publishes. A run started by hand on another branch builds and checks, and stops here.
       - name: Publish the release

@@ -11,6 +11,10 @@
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
+    <!-- For answering the billing prompt on screen in the Windows checks. -->
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
+    <Reference Include="WindowsBase" />
     <Reference Include="PrintBill">
       <HintPath>..\..\bin\Release\net48\PrintBill.exe</HintPath>
     </Reference>

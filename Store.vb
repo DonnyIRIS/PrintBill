@@ -33,6 +33,44 @@ Public NotInheritable Class Store
         _db.Exec("CREATE TABLE IF NOT EXISTS clients (billing_number TEXT PRIMARY KEY, name TEXT NOT NULL)")
     End Sub
 
+    ''' <summary>
+    ''' Opens the print log. A file that is damaged beyond reading is renamed (never deleted) and a new log is
+    ''' begun in its place; setAside then holds the name the damaged file was given. Any other trouble, such as
+    ''' the file being in use, is passed on as it is.
+    ''' </summary>
+    Public Shared Function OpenOrSetAside(dbPath As String, ByRef setAside As String) As Store
+        setAside = ""
+        Try
+            Dim opened As New Store(dbPath)
+            Try
+                ' Reads both tables once: a damaged file often opens and only fails when it is read.
+                opened.LoadSettings()
+                opened._db.Query("SELECT COUNT(*) AS n FROM jobs")
+                Return opened
+            Catch
+                opened.Dispose()
+                Throw
+            End Try
+        Catch ex As Exception When IsDamage(ex.Message)
+            Dim kept As String = dbPath & ".damaged-" & DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+            IO.File.Move(dbPath, kept)
+            For Each extra In {"-journal", "-wal", "-shm"}
+                Try
+                    If IO.File.Exists(dbPath & extra) Then IO.File.Move(dbPath & extra, kept & extra)
+                Catch
+                End Try
+            Next
+            setAside = kept
+            Return New Store(dbPath)
+        End Try
+    End Function
+
+    ''' <summary>True for the messages SQLite gives for a file that is not (or no longer) a readable database.</summary>
+    Public Shared Function IsDamage(message As String) As Boolean
+        Dim text As String = If(message, "").ToLowerInvariant()
+        Return text.Contains("malformed") OrElse text.Contains("not a database") OrElse text.Contains("file is encrypted")
+    End Function
+
     ' ----------------------------------------------------------------- clients
 
     ''' <summary>An empty billing number -> client name list that finds billing numbers in any case.</summary>
