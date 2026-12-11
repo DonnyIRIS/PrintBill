@@ -269,6 +269,7 @@ Public Module Shots
                         ' The same many times over with files of random size, each read straight after it was written, as the next PC would.
                         Dim random As New Random()
                         Dim wrong As Integer = 0
+                        Dim lateListings As Integer = 0
                         For round As Integer = 1 To 20
                             Dim plain(random.Next(40, 2500)) As Byte
                             random.NextBytes(plain)
@@ -277,7 +278,9 @@ Public Module Shots
                             Dim sentSha As String = files.Write(name, sent, "")
                             Dim seen As RemoteEntry = files.List("probe").FirstOrDefault(Function(e) name.EndsWith("/" & e.Name))
                             Dim got As Byte() = If(files.Read(name, sentSha), New Byte() {})
-                            If got.SequenceEqual(sent) AndAlso seen IsNot Nothing Then Continue For
+                            ' GitHub's folder listing can be a moment behind a write; the next round of sending and receiving picks the file up.
+                            If seen Is Nothing Then lateListings += 1
+                            If got.SequenceEqual(sent) Then Continue For
                             wrong += 1
                             probe.Add("ROUND " & round.ToString() & " sent " & sent.Length.ToString() & " listed " & If(seen Is Nothing, "no", seen.Size.ToString()) & " got " & got.Length.ToString() &
                                       " starts " & BitConverter.ToString(got, 0, Math.Min(40, got.Length)) & " text " & New String(Text.Encoding.ASCII.GetString(got, 0, Math.Min(160, got.Length)).Select(Function(ch) If(Char.IsControl(ch), "."c, ch)).ToArray()))
@@ -288,6 +291,7 @@ Public Module Shots
                                 If again.SequenceEqual(sent) Then Exit For
                             Next
                         Next
+                        probe.Add("LISTINGS behind the write: " & lateListings.ToString() & " of 20")
                         probe.Add("ROUNDS wrong=" & wrong.ToString() & " of 20")
                     Catch ex As Exception
                         probe.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)

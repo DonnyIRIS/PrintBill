@@ -437,6 +437,17 @@ function Person($name, $computer, $document, $amount, $key = $keyFile) {
     $lines | ForEach-Object { Write-Host "    $name@$computer> $_" }
     return ,$lines
 }
+# GitHub's folder listing can be a moment behind a write, so a person may only see a new file at their next
+# round. In the office that is the next 15-minute update; here the round is simply run again.
+function PersonUntil($name, $computer, $pattern, $key = $keyFile) {
+    foreach ($try in 1..5) {
+        $lines = Person $name $computer '-' '0' $key
+        if (@($lines | Where-Object { $_ -match $pattern }).Count -eq 1) { return ,$lines }
+        Write-Host "    (not there yet for $name; looking again in 3 seconds)"
+        Start-Sleep -Seconds 3
+    }
+    return ,$lines
+}
 New-Item -ItemType Directory -Path $officeRoot -Force | Out-Null
 $startFrom = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { (Invoke-RestMethod -Uri "$api/git/ref/heads/main" -Headers $gh).object.sha }
 $null = Invoke-RestMethod -Method Post -Uri "$api/git/refs" -Headers $gh -ContentType 'application/json' -Body (@{ ref = "refs/heads/$officeBranch"; sha = $startFrom } | ConvertTo-Json)
@@ -459,12 +470,17 @@ try {
     $pat = Person 'Pat' 'FRONTDESK' 'Office check Pat.docx' '1.25'
     Expect ($pat[0] -match '^OK uploaded=[1-9]') "Pat's print log was sent ($($pat[0]))"
     Expect ($pat[1] -match '^RECEIVED jobs=0 ') "and there is nobody else's printing yet"
+    Start-Sleep -Seconds 3
     $sam = Person 'Sam' 'BACKOFFICE' 'Office check Sam.pdf' '2.50'
     Expect ($sam[0] -match '^OK uploaded=[1-9]') "Sam's print log was sent ($($sam[0]))"
-    Expect (@($sam | Where-Object { $_ -match '^JOB Pat@FRONTDESK \| Office check Pat\.docx \| 1\.250*$' }).Count -eq 1) "Sam received Pat's job, with who printed it, where and the amount"
-    $pat = Person 'Pat' 'FRONTDESK' '-' '0'
+    $patsJob = '^JOB Pat@FRONTDESK \| Office check Pat\.docx \| 1\.250*$'
+    if (@($sam | Where-Object { $_ -match $patsJob }).Count -ne 1) { $sam = PersonUntil 'Sam' 'BACKOFFICE' $patsJob }
+    Expect (@($sam | Where-Object { $_ -match $patsJob }).Count -eq 1) "Sam received Pat's job, with who printed it, where and the amount"
+    Expect (-not ($sam -match '^UNREADABLE')) "and nothing was unreadable"
+    $pat = PersonUntil 'Pat' 'FRONTDESK' '^JOB Sam@BACKOFFICE \| Office check Sam\.pdf \| 2\.50*$'
     Expect (@($pat | Where-Object { $_ -match '^JOB Sam@BACKOFFICE \| Office check Sam\.pdf \| 2\.50*$' }).Count -eq 1) "Pat received Sam's job"
     Expect ($pat[0] -match '^OK uploaded=0 ') "Pat's unchanged print log was not sent a second time ($($pat[0]))"
+    Start-Sleep -Seconds 5
     $pat = Person 'Pat' 'FRONTDESK' '-' '0'
     Expect ($pat[0] -eq 'OK uploaded=0 downloaded=0 unreadable=0') "with nothing new, nothing is sent or fetched ($($pat[0]))"
 
@@ -500,8 +516,9 @@ try {
     Expect $sent "the running PrintBill sent this PC's print log by itself, within a few minutes of starting"
     Expect (@(Get-ChildItem (Join-Path $dataDir 'office\received') -Filter *.json -ErrorAction SilentlyContinue).Count -ge 2) "and received Pat's and Sam's"
     Expect ((RunningCopies).Count -eq 1) "PrintBill is still running"
-    $pat = Person 'Pat' 'FRONTDESK' '-' '0'
-    Expect (@($pat | Where-Object { $_ -match "^JOB $([regex]::Escape($env:USERNAME))@$([regex]::Escape($env:COMPUTERNAME)) \| $([regex]::Escape($mine)) \| 3\.750*$" }).Count -eq 1) "Pat received the job printed on this PC"
+    $mineJob = "^JOB $([regex]::Escape($env:USERNAME))@$([regex]::Escape($env:COMPUTERNAME)) \| $([regex]::Escape($mine)) \| 3\.750*$"
+    $pat = PersonUntil 'Pat' 'FRONTDESK' $mineJob
+    Expect (@($pat | Where-Object { $_ -match $mineJob }).Count -eq 1) "Pat received the job printed on this PC"
 
     # Somebody with the repository but not the office's key: nothing can be read.
     $otherKey = Join-Path $officeRoot 'other.key'
