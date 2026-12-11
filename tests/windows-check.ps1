@@ -47,8 +47,8 @@ $null = $p.Handle
 if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: measuring the Print Log did not finish" }
 $top = (Get-Content $topOut -Raw).Trim()
 Write-Host "    $top"
-Expect ($top -match '^TILESTOP=(\d+) BUTTON=(\d+) ') "the window was measured"
-Expect ([int]$Matches[1] -le 2.5 * [int]$Matches[2]) "the numbers start right under the row of date buttons ($($Matches[1]) px down, buttons are $($Matches[2]) px tall)"
+Expect ($top -match '^TILESTOP=(\d+) BUTTON=(\d+) FILTERS=(\d+) ') "the window was measured"
+Expect ([int]$Matches[1] -le [int]$Matches[3] + 12) "the numbers start right under the filters ($($Matches[1]) px down; the filters are $($Matches[3]) px tall)"
 
 # ---------------------------------------------------------------- 1. unattended install
 Step "1. PrintBill.exe /install"

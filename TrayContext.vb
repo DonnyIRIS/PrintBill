@@ -26,6 +26,9 @@ Public Class TrayContext
     Private _settings As AppSettings
     Private _listener As PortListener
     Private _listenerProblem As String = ""
+    ''' <summary>When this copy started trying to listen, and whether it has told the person that it cannot.</summary>
+    Private _listenerSince As DateTime = DateTime.Now
+    Private _listenerTold As Boolean
     Private _prompting As Boolean
     Private _exiting As Boolean
     Private _logForm As LogForm
@@ -137,7 +140,10 @@ Public Class TrayContext
             _waiting.Enqueue(job)
         Next
 
-        StartListener(False)
+        ' The port can still be held for a moment by the copy this one replaces (after an update, or a restart):
+        ' that is tried again every 2 seconds, and only said out loud if it has not cleared after 20 seconds.
+        StartListener(True)
+        _listenerSince = DateTime.Now
         UpdateTray()
 
         Try
@@ -146,7 +152,7 @@ Public Class TrayContext
             ' Without the list PrintBill simply does not remove jobs from the real printer's queue by itself.
         End Try
         ActivityLog.Add("PrintBill " & Updater.CurrentVersion.ToString(3) & " started for " & Environment.UserName & ". " &
-                        If(_listener IsNot Nothing, "Receiving on port " & _settings.ListenPort.ToString(), "NOT receiving: " & _listenerProblem) & ". Prints on: " &
+                        If(_listener IsNot Nothing, "Receiving on port " & _settings.ListenPort.ToString(), "Not receiving yet: " & _listenerProblem.TrimEnd("."c)) & ". Prints on: " &
                         If(_settings.IsConfigured, _settings.TargetDescription, "(no printer chosen)") & ".")
         _watchTimer.Interval = WatchEveryMs
         AddHandler _watchTimer.Tick, Sub() OnWatchTimer()
@@ -173,7 +179,7 @@ Public Class TrayContext
         _officeTimer.Start()
 
         ' If the port was busy, keep trying quietly until it frees up.
-        _retryTimer.Interval = 10000
+        _retryTimer.Interval = If(_listener Is Nothing, 2000, 10000)
         AddHandler _retryTimer.Tick, Sub() RetryListener()
         _retryTimer.Start()
 
@@ -208,7 +214,16 @@ Public Class TrayContext
         If _exiting OrElse _listener IsNot Nothing Then Return
         StartListener(True)
         If _listener IsNot Nothing Then
-            Balloon("PrintBill is receiving print jobs again.", ToolTipIcon.Info)
+            _retryTimer.Interval = 10000
+            ActivityLog.Add("Receiving print jobs on port " & _settings.ListenPort.ToString() & " (it was busy for " & CInt((DateTime.Now - _listenerSince).TotalSeconds).ToString() & " seconds).")
+            ' Only worth a message on screen when the trouble was announced in the first place.
+            If _listenerTold Then Balloon("PrintBill is receiving print jobs again.", ToolTipIcon.Info)
+            _listenerTold = False
+        ElseIf Not _listenerTold AndAlso (DateTime.Now - _listenerSince).TotalSeconds >= 20 Then
+            _listenerTold = True
+            _retryTimer.Interval = 10000
+            ActivityLog.Add("Cannot receive print jobs: " & _listenerProblem)
+            Balloon("PrintBill cannot receive print jobs: " & _listenerProblem & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
         End If
         UpdateTray()
     End Sub
@@ -231,8 +246,9 @@ Public Class TrayContext
             _listener = l
         Catch ex As Exception
             _listenerProblem = ex.Message
-            If Not quiet Then ActivityLog.Add("Cannot receive print jobs: " & ex.Message)
             If Not quiet Then
+                _listenerTold = True
+                ActivityLog.Add("Cannot receive print jobs: " & ex.Message)
                 Balloon("PrintBill cannot receive print jobs: " & ex.Message & " It will keep trying. If this continues, change the port in Settings or close the other program.", ToolTipIcon.Error)
             End If
         End Try

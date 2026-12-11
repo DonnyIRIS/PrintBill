@@ -69,6 +69,7 @@ Public Class LogForm
     Private ReadOnly _lblShow As Label = Ui.MakeLabel("Sho&w:")
     Private ReadOnly _cboScope As New ComboBox()
     Private ReadOnly _lblOffice As New Label()
+    Private _officeRow As FlowLayoutPanel
     Private ReadOnly _btnOfficeRefresh As Button = Ui.MakeButton("Update now")
     ''' <summary>Everyone else's billing as last received; Nothing while only this person's printing is shown.</summary>
     Private _officeData As OfficeData
@@ -123,8 +124,12 @@ Public Class LogForm
         ClientSize = New Size(1200, 720)
         MinimumSize = New Size(820, 480)
 
-        Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4}
+        ' Rows: filters, office billing (hidden unless this PC takes part), numbers, lists, bottom bar.
+        ' Each is a row of its own: a wrapping row of filters inside a second, nested table is measured far
+        ' too tall on Windows and leaves an empty band above the numbers.
+        Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5}
         root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
+        root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         root.RowStyles.Add(New RowStyle(SizeType.Percent, 100.0F))
@@ -164,11 +169,9 @@ Public Class LogForm
         Dim fitOffice As Action = Sub() _lblOffice.MaximumSize = New Size(Math.Max(320, ClientSize.Width - 430), 0)
         fitOffice()
         AddHandler Resize, Sub() fitOffice()
-        Dim top As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Margin = New Padding(0)}
-        top.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
-        top.Controls.Add(filters)
-        top.Controls.Add(officeRow)
-        root.Controls.Add(top, 0, 0)
+        _officeRow = officeRow
+        root.Controls.Add(filters, 0, 0)
+        root.Controls.Add(officeRow, 0, 1)
         AddHandler _cboScope.SelectedIndexChanged, Sub()
                                                        If _updating Then Return
                                                        ShowOfficeControls()
@@ -201,7 +204,7 @@ Public Class LogForm
         tiles.Controls.Add(MakeTile("Average amount per job", _tileAvgAmount, False, True), 1, 1)
         tiles.Controls.Add(MakeTile("Color share of pages", _tileColorShare, False, True), 2, 1)
         tiles.Controls.Add(MakeTile("First job - last job", _tileDates, False, True), 3, 1)
-        root.Controls.Add(tiles, 0, 1)
+        root.Controls.Add(tiles, 0, 2)
 
         ' ------------------------------------------------------------ lists
         ConfigureGrid(_gridClients)
@@ -286,7 +289,7 @@ Public Class LogForm
         _tabs.TabPages.Add(pageReport)
         _tabs.Dock = DockStyle.Fill
         _tabs.Margin = New Padding(8, 2, 8, 2)
-        root.Controls.Add(_tabs, 0, 2)
+        root.Controls.Add(_tabs, 0, 3)
 
         ' ------------------------------------------------------- bottom bar
         _lblScope.AutoSize = False
@@ -306,7 +309,7 @@ Public Class LogForm
         bottom.Controls.Add(Ui.MakeFlow(_btnSettings, _btnStop), 0, 0)
         bottom.Controls.Add(_lblScope, 1, 0)
         bottom.Controls.Add(Ui.MakeFlow(_btnEdit, _btnDelete, _btnExport, _btnClose), 2, 0)
-        root.Controls.Add(bottom, 0, 3)
+        root.Controls.Add(bottom, 0, 4)
 
         Controls.Add(root)
 
@@ -536,6 +539,7 @@ Public Class LogForm
     ''' <summary>The "whose printing" choice is only offered on a PC that takes part in office billing.</summary>
     Private Sub ShowOfficeControls()
         Dim isOn As Boolean = _office IsNot Nothing AndAlso _office.IsOn()
+        If _officeRow IsNot Nothing Then _officeRow.Visible = isOn
         _lblShow.Visible = isOn
         _cboScope.Visible = isOn
         If Not isOn AndAlso _cboScope.SelectedIndex <> 0 Then
