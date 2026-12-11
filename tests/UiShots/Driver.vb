@@ -188,7 +188,13 @@ Public Module Driver
     End Function
 
     Private Function ById(window As AutomationElement, id As String) As AutomationElement
-        Return window.FindFirst(TreeScope.Descendants, New PropertyCondition(AutomationElement.AutomationIdProperty, id))
+        Dim found As AutomationElement = window.FindFirst(TreeScope.Descendants, New PropertyCondition(AutomationElement.AutomationIdProperty, id))
+        If found IsNot Nothing Then Return found
+        ' Versions up to 1.7.35 gave their controls no names; their two buttons are found by what they say.
+        Dim caption As String = If(id = "cancel", "Cancel print", If(id = "print", "Print", Nothing))
+        If caption Is Nothing Then Return Nothing
+        Return window.FindFirst(TreeScope.Descendants, New AndCondition(New PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                                                                         New PropertyCondition(AutomationElement.NameProperty, caption)))
     End Function
 
     <DllImport("user32.dll", CharSet:=CharSet.Unicode, EntryPoint:="SendMessageW")>
@@ -323,20 +329,42 @@ Public Module Driver
             Dim saidBefore As String = statusText()
             Press(button)
 
-            If action = "cancel" Then
-                ' "Cancel this print?" - answer Yes.
+            If action = "cancel" OrElse action = "cancelno" Then
+                ' "Cancel this print?" - answered Yes (cancel) or No (cancelno).
                 Dim clock As Stopwatch = Stopwatch.StartNew()
-                Dim yes As AutomationElement = Nothing
+                Dim answerButton As AutomationElement = Nothing
+                Dim closedWithoutAsking As Boolean = False
                 Do
-                    yes = AutomationElement.RootElement.FindFirst(TreeScope.Descendants,
-                        New AndCondition(New PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                                         New PropertyCondition(AutomationElement.NameProperty, "Yes"),
-                                         New PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId)))
-                    If yes IsNot Nothing Then Exit Do
+                    Try
+                        answerButton = AutomationElement.RootElement.FindFirst(TreeScope.Descendants,
+                            New AndCondition(New PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                                             New PropertyCondition(AutomationElement.NameProperty, If(action = "cancel", "Yes", "No")),
+                                             New PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId)))
+                    Catch ex As ElementNotAvailableException
+                        ' The prompt has gone, and no question was ever on screen.
+                        closedWithoutAsking = True
+                    End Try
+                    If answerButton IsNot Nothing OrElse closedWithoutAsking Then Exit Do
                     Thread.Sleep(200)
                 Loop While clock.ElapsedMilliseconds < 10000
-                If yes Is Nothing Then Throw New InvalidOperationException("the question ""Cancel this print?"" did not appear")
-                Press(yes)
+                If closedWithoutAsking Then
+                    File.WriteAllText(outPath, "DONE " & action & " | prompt closed without asking")
+                    Return
+                End If
+                If answerButton Is Nothing Then Throw New InvalidOperationException("the question ""Cancel this print?"" did not appear")
+                Press(answerButton)
+                If action = "cancelno" Then
+                    ' The prompt has to be there still.
+                    Thread.Sleep(1500)
+                    Dim still As Boolean
+                    Try
+                        still = window.Current.NativeWindowHandle <> 0 AndAlso ById(window, "print") IsNot Nothing
+                    Catch ex As ElementNotAvailableException
+                        still = False
+                    End Try
+                    File.WriteAllText(outPath, "DONE cancelno | " & If(still, "prompt still open", "prompt closed"))
+                    Return
+                End If
             End If
 
             ' Give the prompt a moment, then say what it shows (it is gone when the job went through).

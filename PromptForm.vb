@@ -190,9 +190,14 @@ Public Class PromptForm
         _lblStatus.MaximumSize = New Size(470, 0)
         _lblStatus.Margin = New Padding(3, 4, 3, 4)
         _lblStatus.UseMnemonic = False
-        _lblStatus.Text = If(waitingAfterThis > 0,
-                             waitingAfterThis.ToString() & If(waitingAfterThis = 1, " more job is", " more jobs are") & " waiting after this one.",
-                             "")
+        ' A document that has been held for a while (PrintBill was stopped, or nobody answered) says since when,
+        ' so that a prompt for something printed days ago is recognised as that.
+        Dim notes As New List(Of String)()
+        If job.ReceivedAt > DateTime.MinValue AndAlso (DateTime.Now - job.ReceivedAt).TotalMinutes >= 30 Then
+            notes.Add("This document was printed on " & job.ReceivedAt.ToString("dddd, MMMM d") & " at " & job.ReceivedAt.ToString("h:mm tt") & " and has been waiting since.")
+        End If
+        If waitingAfterThis > 0 Then notes.Add(waitingAfterThis.ToString() & If(waitingAfterThis = 1, " more job is", " more jobs are") & " waiting after this one.")
+        _lblStatus.Text = String.Join(" ", notes)
         _lblStatus.ForeColor = SystemColors.GrayText
         root.Controls.Add(_lblStatus, 0, 6)
         root.SetColumnSpan(_lblStatus, 2)
@@ -377,7 +382,11 @@ Public Class PromptForm
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
         If _busy Then
             e.Cancel = True
-        ElseIf Not _printed AndAlso Not _shuttingDown AndAlso e.CloseReason = CloseReason.UserClosing Then
+        ElseIf Not _printed AndAlso Not _shuttingDown AndAlso (e.CloseReason = CloseReason.UserClosing OrElse e.CloseReason = CloseReason.None) Then
+            ' The X in the corner arrives here as "the user is closing"; the Cancel print button and the Esc key arrive
+            ' with no reason given (that is how Windows Forms closes a dialog from a button). Both are the person
+            ' cancelling. Up to 1.7.35 only the X was treated so: the button closed the prompt without asking and
+            ' without discarding the document, which stayed held and was asked about again at every later start.
             If Not Ui.Confirm(Me, "Cancel this print?" & Environment.NewLine & Environment.NewLine &
                               "The document will not be printed and nothing will be logged.") Then
                 e.Cancel = True

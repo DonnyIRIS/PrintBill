@@ -895,11 +895,14 @@ if ($madePrinter) {
     Expect ($record -match '^RECORD \d+ \| PrintBill check PrintBill job 3\.txt \| 4712 \| (\d+) \| COLOR \| ([\d.]+)$') "it is on the print log as color"
     Expect ([decimal]$Matches[2] -eq [int]$Matches[1] * 0.50d) "at 50 cents a page ($($Matches[1]) pages, $($Matches[2]))"
 
-    # d. Cancel print
+    # d. Cancel print: it asks first; No keeps the document, Yes discards it
     $before = RecordCount
     $doc = PrintDocument 4
+    $said = Answer '-' 'none' 'cancelno'
+    Expect ($said -eq 'DONE cancelno | prompt still open') "the Cancel print button asks 'Cancel this print?'; answered No, the prompt stays ($said)"
+    Expect ((HeldNow).Count -eq 1) "and the document is still held"
     $said = Answer '-' 'none' 'cancel'
-    Expect ($said -like 'DONE cancel | prompt closed*') "Cancel print, confirmed with Yes, closes the prompt"
+    Expect ($said -like 'DONE cancel | prompt closed |*') "Cancel print, confirmed with Yes, closes the prompt ($said)"
     Expect (HoldEmpty) "the cancelled document is no longer held"
     Start-Sleep -Seconds 2
     Expect ((PrinterJobs).Count -eq 3) "it was not sent to the printer"
@@ -1118,6 +1121,18 @@ if ($OldExe -and $madePrinter) {
     $said = Answer '-' 'none' 'look'
     Expect ($said -like 'DONE look*') "a document printed after the update is asked about on screen"
     Expect ((HeldNow).Count -eq 1) "and is held"
+    # The Cancel print button in the published release. Up to 1.7.35 it closed the prompt without asking and left
+    # the document held, to be asked about again at every later start; that is shown here, so that it is known
+    # what this build puts right (check 6d shows this build asking and discarding).
+    $said = Answer '-' 'none' 'cancel'
+    if ([version]$releaseVersion -le [version]'1.7.35') {
+        Expect ($said -eq 'DONE cancel | prompt closed without asking') "release $releaseVersion shows the fault this build puts right: Cancel print closes the prompt without asking ($said)"
+        Start-Sleep -Seconds 2
+        Expect ((HeldNow).Count -eq 1) "and the cancelled document is still held, to come back at the next start"
+    } else {
+        Expect ($said -like 'DONE cancel | prompt closed |*') "release $releaseVersion asks before cancelling and closes the prompt ($said)"
+        Expect (HoldEmpty) "and the cancelled document is no longer held"
+    }
     StopAndWait
     Remove-Item -Path (Join-Path $hold '*') -Force -ErrorAction SilentlyContinue
 }
