@@ -230,6 +230,28 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "logtop"
+                    ' How far down the Print Log's numbers start, to catch empty space above them: logtop <db> <output file>
+                    Dim plainLog As New LogForm(s, Function() settings, Sub() Return, Sub() Return)
+                    AddHandler plainLog.Shown, Sub()
+                                                   Application.DoEvents()
+                                                   Dim all As New List(Of Control)()
+                                                   Dim walk As Action(Of Control) = Nothing
+                                                   walk = Sub(c As Control)
+                                                              all.Add(c)
+                                                              For Each child As Control In c.Controls
+                                                                  walk(child)
+                                                              Next
+                                                          End Sub
+                                                   walk(plainLog)
+                                                   Dim tabs As Control = all.First(Function(c) TypeOf c Is TabControl)
+                                                   Dim today As Control = all.First(Function(c) TypeOf c Is Button AndAlso c.Text = "Today")
+                                                   Dim above As Control = tabs.Parent.Controls.Cast(Of Control)().Where(Function(c) c.Visible AndAlso c.Top < tabs.Top).OrderByDescending(Function(c) c.Top).First()
+                                                   File.WriteAllText(args(2), "TILESTOP=" & above.Top.ToString() & " BUTTON=" & today.Height.ToString() & " FILTERS=" & today.Parent.Height.ToString() &
+                                                                     " WIDTH=" & plainLog.ClientSize.Width.ToString() & " DPI=" & plainLog.DeviceDpi.ToString())
+                                                   plainLog.Close()
+                                               End Sub
+                    Application.Run(plainLog)
                 Case "officeprobe"
                     ' Follows one file through every stage on this machine, then through GitHub and back, and says where it stops matching:
                     ' officeprobe <db, unused> <output file> <key file>

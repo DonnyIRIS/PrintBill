@@ -37,6 +37,19 @@ try { $null = Invoke-WebRequest -Uri "https://github.com/$Repo" -Method Head -Us
 Write-Host "Repository $Repo is $(if ($public) { 'public' } else { 'private' })."
 Write-Host "Built version: $builtVersion   Windows: $([Environment]::OSVersion.VersionString)   user: $env:USERNAME"
 
+# ---------------------------------------------------------------- 0. the Print Log window
+# On Windows a row of the window once measured far taller than its contents, leaving an empty band above the numbers.
+Step "0. The Print Log has no empty band above its numbers"
+$topOut = Join-Path $env:TEMP 'printbill-logtop.txt'
+Remove-Item $topOut -Force -ErrorAction SilentlyContinue
+$p = Start-Process -FilePath $Harness -ArgumentList @('logtop', "`"$(Join-Path $env:TEMP 'printbill-logtop.db')`"", "`"$topOut`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+$null = $p.Handle
+if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: measuring the Print Log did not finish" }
+$top = (Get-Content $topOut -Raw).Trim()
+Write-Host "    $top"
+Expect ($top -match '^TILESTOP=(\d+) BUTTON=(\d+) ') "the window was measured"
+Expect ([int]$Matches[1] -le 2.5 * [int]$Matches[2]) "the numbers start right under the row of date buttons ($($Matches[1]) px down, buttons are $($Matches[2]) px tall)"
+
 # ---------------------------------------------------------------- 1. unattended install
 Step "1. PrintBill.exe /install"
 $code = Run $Exe @('/install', '/bw:5', '/nosuchoption')
