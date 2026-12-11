@@ -526,7 +526,7 @@ try {
     $null = $p.Handle
     if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: making a second key did not finish" }
     $eve = Person 'Eve' 'ELSEWHERE' '-' '0' $otherKey
-    Expect ($eve[0] -match 'unreadable=[1-9]' -and $eve[1] -match '^RECEIVED jobs=0 ') "with another key the same files cannot be read ($($eve[0]))"
+    Expect ($eve[0] -match 'unreadable=[1-9]' -and @($eve | Where-Object { $_ -match '^RECEIVED jobs=0 ' }).Count -eq 1 -and @($eve | Where-Object { $_ -match '^JOB ' }).Count -eq 0) "with another key the same files cannot be read ($($eve[0]))"
 
     Expect ((Tool @('officeleave') 'leave.txt')[0] -eq 'LEFT') "this PC left office billing again"
     Expect (-not (Test-Path $pcKey)) "and the key is gone from the PC"
