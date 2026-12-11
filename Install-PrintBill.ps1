@@ -44,6 +44,9 @@ param(
     [string]$ColorPrice = "",
     # Create the Billing Printer with the same driver as this installed printer.
     [string]$DriverFrom = "",
+    # Joins this PC to the office's shared billing: the office key from the first PC (Office Billing > Copy office key).
+    # It is a secret. Typed here it stays in this window's command history, so prefer pasting it into PrintBill itself.
+    [string]$OfficeKey = "",
     # Do not start PrintBill afterwards.
     [switch]$NoStart
 )
@@ -111,6 +114,7 @@ try {
     if ($ColorPrice)     { $arguments += "/color:$ColorPrice" }
     if ($DriverFrom)     { $arguments += "`"/driver:$DriverFrom`"" }
     if ($Token)          { $arguments += "/token:$Token" }
+    if ($OfficeKey)      { $arguments += "/officekey:$OfficeKey" }
     $arguments += "/repo:$Repo"
     if ($NoStart)        { $arguments += '/nostart' }
 

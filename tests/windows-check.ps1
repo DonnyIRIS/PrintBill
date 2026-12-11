@@ -412,6 +412,108 @@ if ($madePrinter) {
 
 if (-not $Token) { Write-Host ""; Write-Host "No token given: skipping the checks that talk to GitHub."; & $installed /stop; return }
 
+# ---------------------------------------------------------------- 1l. office billing, through GitHub itself
+# Two made-up people and this PC share their print logs the way an office does, but through a branch of this
+# repository that exists only for this check (the office itself uses a private repository of its own).
+Step "1l. Office billing: print logs shared through GitHub"
+$api = "https://api.github.com/repos/$Repo"
+$gh = @{ 'User-Agent' = 'PrintBill-check'; 'Authorization' = "Bearer $Token"; 'X-GitHub-Api-Version' = '2022-11-28'; 'Accept' = 'application/vnd.github+json' }
+$officeBranch = "ci-office-$([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss'))-$PID"
+$officeRoot = Join-Path $env:TEMP "printbill-office-$PID"
+$keyFile = Join-Path $officeRoot 'office.key'
+$pcKey = Join-Path $env:ProgramData 'PrintBill\office-key.dat'
+$activity = Join-Path $dataDir 'activity-log.txt'
+function Tool($arguments, $name) {
+    $out = Join-Path $officeRoot $name
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $Harness -ArgumentList (@($arguments[0], (Join-Path $env:TEMP 'unused.db'), "`"$out`"") + @($arguments | Select-Object -Skip 1 | ForEach-Object { "`"$_`"" })) -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "FAILED: the harness did not finish ($($arguments[0]))" }
+    if (-not (Test-Path $out)) { throw "FAILED: the harness wrote nothing ($($arguments[0]))" }
+    return ,@(Get-Content $out)
+}
+function Person($name, $computer, $document, $amount, $key = $keyFile) {
+    $lines = Tool @('officesync', (Join-Path $officeRoot "$name-data"), $key, $computer, $name, $document, $amount) "sync-$name.txt"
+    $lines | ForEach-Object { Write-Host "    $name@$computer> $_" }
+    return ,$lines
+}
+New-Item -ItemType Directory -Path $officeRoot -Force | Out-Null
+$startFrom = if ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { (Invoke-RestMethod -Uri "$api/git/ref/heads/main" -Headers $gh).object.sha }
+$null = Invoke-RestMethod -Method Post -Uri "$api/git/refs" -Headers $gh -ContentType 'application/json' -Body (@{ ref = "refs/heads/$officeBranch"; sha = $startFrom } | ConvertTo-Json)
+Write-Host "  branch $officeBranch made for this check"
+try {
+    # The key is written by the harness as its "output file".
+    $p = Start-Process -FilePath $Harness -ArgumentList @('officekey', (Join-Path $env:TEMP 'unused.db'), "`"$keyFile`"", $Repo, $officeBranch, $Token) -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: making the office key did not finish" }
+    Expect ((Test-Path $keyFile) -and ((Get-Content $keyFile -Raw) -like 'PBOFFICE1-*')) "an office key was made for the branch"
+
+    # Pat prints, then Sam prints: each must end up seeing the other's job.
+    $pat = Person 'Pat' 'FRONTDESK' 'Office check Pat.docx' '1.25'
+    Expect ($pat[0] -match '^OK uploaded=[1-9]') "Pat's print log was sent ($($pat[0]))"
+    Expect ($pat[1] -match '^RECEIVED jobs=0 ') "and there is nobody else's printing yet"
+    $sam = Person 'Sam' 'BACKOFFICE' 'Office check Sam.pdf' '2.50'
+    Expect ($sam[0] -match '^OK uploaded=[1-9]') "Sam's print log was sent ($($sam[0]))"
+    Expect (@($sam | Where-Object { $_ -match '^JOB Pat@FRONTDESK \| Office check Pat\.docx \| 1\.250*$' }).Count -eq 1) "Sam received Pat's job, with who printed it, where and the amount"
+    $pat = Person 'Pat' 'FRONTDESK' '-' '0'
+    Expect (@($pat | Where-Object { $_ -match '^JOB Sam@BACKOFFICE \| Office check Sam\.pdf \| 2\.50*$' }).Count -eq 1) "Pat received Sam's job"
+    Expect ($pat[0] -match '^OK uploaded=0 ') "Pat's unchanged print log was not sent a second time ($($pat[0]))"
+    $pat = Person 'Pat' 'FRONTDESK' '-' '0'
+    Expect ($pat[0] -eq 'OK uploaded=0 downloaded=0 unreadable=0') "with nothing new, nothing is sent or fetched ($($pat[0]))"
+
+    # What GitHub holds: files that say nothing without the office key.
+    $months = @(Invoke-RestMethod -Uri "$api/contents/logs?ref=$officeBranch" -Headers $gh)
+    Expect ($months.Count -eq 1 -and $months[0].name -match '^\d{4}-\d{2}$') "the branch has one month of print logs ($($months.name -join ', '))"
+    $stored = @(Invoke-RestMethod -Uri "$api/contents/logs/$($months[0].name)?ref=$officeBranch" -Headers $gh)
+    Expect ($stored.Count -eq 2) "holding one file per person ($($stored.Count))"
+    Expect (@($stored | Where-Object { $_.name -notmatch '^[0-9a-f]{20}\.pbl$' }).Count -eq 0) "named without the person's or the PC's name ($($stored.name -join ', '))"
+    foreach ($entry in $stored) {
+        $raw = [Text.Encoding]::GetEncoding(28591).GetString([Convert]::FromBase64String((Invoke-RestMethod -Uri $entry.url -Headers $gh).content))
+        Expect (-not ($raw -match 'Office check|FRONTDESK|BACKOFFICE|Document|Billing')) "$($entry.name) ($($raw.Length) bytes) shows no document, PC or field name"
+    }
+
+    # This PC joins with the same key, as "-OfficeKey" on the install line does, and PrintBill does the rest by itself.
+    $mine = "Office check $env:COMPUTERNAME.txt"
+    Expect ((Tool @('addrecord', $mine, '3.75') 'add.txt')[0] -eq 'OK') "a job was added to this PC's print log"
+    $code = Run $Exe @('/install', "/officekey:$((Get-Content $keyFile -Raw).Trim())") 240
+    Get-Content $log | Where-Object { $_ -match 'Office|WARNING' } | ForEach-Object { Write-Host "    $_" }
+    Expect ($code -eq 0) "setup with /officekey finished with code 0 (got $code)"
+    Expect (Select-String -Path $log -SimpleMatch "Office billing: joined, repository $Repo" -Quiet) "and says this PC has joined"
+    Expect ((Test-Path $pcKey) -or (Select-String -Path $log -SimpleMatch 'only: the PC' -Quiet)) "the key is kept for the whole PC"
+    if (Test-Path $pcKey) {
+        $kept = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($pcKey))
+        Expect (-not ($kept -match 'PBOFFICE1|ghs_|github_pat_')) "and is not readable in the file it is kept in"
+    }
+    $sent = $false
+    foreach ($i in 1..40) {
+        if ((Test-Path $activity) -and (Select-String -Path $activity -Pattern 'Office billing: sent [1-9]' -Quiet)) { $sent = $true; break }
+        Start-Sleep -Seconds 5
+    }
+    Get-Content $activity -ErrorAction SilentlyContinue | Where-Object { $_ -match 'Office' } | ForEach-Object { Write-Host "    $_" }
+    Expect $sent "the running PrintBill sent this PC's print log by itself, within a few minutes of starting"
+    Expect (@(Get-ChildItem (Join-Path $dataDir 'office\received') -Filter *.json -ErrorAction SilentlyContinue).Count -ge 2) "and received Pat's and Sam's"
+    Expect ((RunningCopies).Count -eq 1) "PrintBill is still running"
+    $pat = Person 'Pat' 'FRONTDESK' '-' '0'
+    Expect (@($pat | Where-Object { $_ -match "^JOB $([regex]::Escape($env:USERNAME))@$([regex]::Escape($env:COMPUTERNAME)) \| $([regex]::Escape($mine)) \| 3\.750*$" }).Count -eq 1) "Pat received the job printed on this PC"
+
+    # Somebody with the repository but not the office's key: nothing can be read.
+    $otherKey = Join-Path $officeRoot 'other.key'
+    $p = Start-Process -FilePath $Harness -ArgumentList @('officekey', (Join-Path $env:TEMP 'unused.db'), "`"$otherKey`"", $Repo, $officeBranch, $Token) -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: making a second key did not finish" }
+    $eve = Person 'Eve' 'ELSEWHERE' '-' '0' $otherKey
+    Expect ($eve[0] -match 'unreadable=[1-9]' -and $eve[1] -match '^RECEIVED jobs=0 ') "with another key the same files cannot be read ($($eve[0]))"
+
+    Expect ((Tool @('officeleave') 'leave.txt')[0] -eq 'LEFT') "this PC left office billing again"
+    Expect (-not (Test-Path $pcKey)) "and the key is gone from the PC"
+}
+finally {
+    Remove-Item $pcKey -Force -ErrorAction SilentlyContinue
+    Remove-Item $officeRoot -Recurse -Force -ErrorAction SilentlyContinue
+    try { $null = Invoke-RestMethod -Method Delete -Uri "$api/git/refs/heads/$officeBranch" -Headers $gh; Write-Host "  branch $officeBranch removed" }
+    catch { Write-Host "  NOTE: the branch $officeBranch could not be removed: $($_.Exception.Message)" }
+}
+
 # ---------------------------------------------------------------- 2. the install script against the real repository
 $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'PrintBill-check'; 'Authorization' = "Bearer $Token" }
 $releaseVersion = $latest.tag_name.TrimStart('v')

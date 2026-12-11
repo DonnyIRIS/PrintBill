@@ -38,6 +38,9 @@ Public Module Tests
         Run("printing check", AddressOf TestHealth)
         Run("asking a printer over the network", AddressOf TestPrinterProbe)
         Run("jobs PrintBill sent on", AddressOf TestSentJobs)
+        Run("office key and sealed files", AddressOf TestOfficeFiles)
+        Run("office billing between people", AddressOf TestOfficeSync)
+        Run("office billing through GitHub's requests", AddressOf TestGitHubFiles)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
@@ -323,7 +326,7 @@ Public Module Tests
         Check(Not remove.Contains("Remove-Printer"), "setup script: removal leaves the Billing Printer alone")
     End Sub
 
-    Private Function QJob(id As Integer, status As Integer, Optional document As String = "Trust.pdf", Optional owner As String = "Lisa") As QueueJob
+    Private Function QJob(id As Integer, status As Integer, Optional document As String = "Trust.pdf", Optional owner As String = "Dana") As QueueJob
         Return New QueueJob() With {.JobId = id, .Status = status, .Document = document, .Owner = owner, .Submitted = New DateTime(2026, 12, 8, 15, 53, 0)}
     End Function
 
@@ -464,7 +467,7 @@ Public Module Tests
 
     Private Function Facts() As HealthFacts
         Dim f As New HealthFacts() With {
-            .Version = "1.7.99", .UserName = "Lisa", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
+            .Version = "1.7.99", .UserName = "Dana", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
             .ListenerRunning = True, .ListenPort = 9101, .Configured = True, .TargetDescription = "192.168.1.50:9100",
             .BillingName = "Billing Printer", .ForEveryone = True,
             .Billing = New QueueState() With {.Name = "Billing Printer", .Exists = True, .Driver = "HP Universal Printing PCL 6", .Port = "PrintBill_9101", .SpoolsWholeJobFirst = True},
@@ -490,14 +493,14 @@ Public Module Tests
         f = Facts()
         f.ListenerRunning = False
         f.ListenerProblem = "Port 9101 on this PC is already in use by another program."
-        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobPrinting Or PrintHealth.JobError, "12.8.2026 Living Revocable Trust.pdf", "Lisa Coulson"))
-        f.Billing.Jobs.Add(QJob(22, 0, "12.8.2026 Living Revocable Trust.pdf", "Lisa Coulson"))
+        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobPrinting Or PrintHealth.JobError, "12.8.2026 Living Revocable Trust.pdf", "Dana Reyes"))
+        f.Billing.Jobs.Add(QJob(22, 0, "12.8.2026 Living Revocable Trust.pdf", "Dana Reyes"))
         r = PrintHealth.Evaluate(f)
         Check(Titles(r, HealthLevel.Problem).Contains("PrintBill cannot receive print jobs"), "health: not receiving is a problem")
         Check(Titles(r, HealthLevel.Problem).Contains("1 document sent to ""Billing Printer"" is stuck in its queue"), "health: the stuck job is counted (the one behind it is not)")
         Dim stuckFinding As HealthFinding = r.First(Function(x) x.Title.Contains("stuck in its queue"))
         Check(stuckFinding.Detail.Contains("PrintBill is not receiving"), "health: and the reason given is the real one")
-        Check(stuckFinding.Detail.Contains("Living Revocable Trust.pdf, printed by Lisa Coulson 7 minutes ago - Windows says: printing, error"), "health: document, who, when and Windows' words")
+        Check(stuckFinding.Detail.Contains("Living Revocable Trust.pdf, printed by Dana Reyes 7 minutes ago - Windows says: printing, error"), "health: document, who, when and Windows' words")
         Check(PrintHealth.Headline(r).StartsWith("PrintBill cannot receive print jobs (and 1 more problem)"), "health: headline names the first problem and counts the rest")
 
         ' Stuck although PrintBill is listening.
@@ -535,7 +538,7 @@ Public Module Tests
         Check(PrintHealth.Headline(r).StartsWith("Printing works. Worth knowing:"), "health: headline for notes only")
         f = Facts()
         f.ForEveryone = False
-        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Warning).Contains("PrintBill is set up for Lisa only on this PC"), "health: not set up for everyone")
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Warning).Contains("PrintBill is set up for Dana only on this PC"), "health: not set up for everyone")
 
         ' No printer chosen.
         f = Facts()
@@ -581,20 +584,20 @@ Public Module Tests
         CheckEq(Titles(r, HealthLevel.Problem), "", "health: a Windows printer with nothing wrong")
         Check(Titles(r, HealthLevel.Info).Contains("The printer itself could not be asked"), "health: no address to ask at is said plainly")
         f.Target.Status = PrintHealth.PrinterOffline
-        f.Target.Jobs.Add(QJob(40, PrintHealth.JobError Or PrintHealth.JobOffline, "Letter.docx", "Lisa"))
+        f.Target.Jobs.Add(QJob(40, PrintHealth.JobError Or PrintHealth.JobOffline, "Letter.docx", "Dana"))
         r = PrintHealth.Evaluate(f)
         Check(Titles(r, HealthLevel.Problem).Contains("Windows reports a problem with ""ET-4850 Series(Network)"": it is offline"), "health: Windows printer offline")
         Check(Titles(r, HealthLevel.Problem).Contains("1 document sent to ""ET-4850 Series(Network)"" has not printed"), "health: and its stuck job")
         f.Target = New QueueState() With {.Name = "ET-4850 Series(Network)", .Exists = False}
-        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("Windows has no printer named ""ET-4850 Series(Network)"" for Lisa"), "health: the Windows printer is missing for this person")
+        Check(Titles(PrintHealth.Evaluate(f), HealthLevel.Problem).Contains("Windows has no printer named ""ET-4850 Series(Network)"" for Dana"), "health: the Windows printer is missing for this person")
 
         ' The report.
         f = Facts()
-        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobError, "Trust.pdf", "Lisa"))
+        f.Billing.Jobs.Add(QJob(20, PrintHealth.JobError, "Trust.pdf", "Dana"))
         f.LastReceiveProblem = "A print job stopped arriving part-way and was dropped."
         Dim report As String = PrintHealth.ReportText(f, PrintHealth.Evaluate(f))
         Check(report.StartsWith("PrintBill 1.7.99 printing check, 2026-12-08 16:00:00"), "health: the report starts with version and time")
-        Check(report.Contains("PC FRONTDESK, signed in as Lisa"), "health: the report says which PC and who")
+        Check(report.Contains("PC FRONTDESK, signed in as Dana"), "health: the report says which PC and who")
         Check(report.Contains("[PROBLEM] 1 document sent to ""Billing Printer"" is stuck in its queue"), "health: the report marks problems")
         Check(report.Contains("    What to do: "), "health: the report says what to do")
         Check(report.Contains("[NOTE] A job did not arrive in one piece"), "health: the report carries the last receive problem")
@@ -764,6 +767,580 @@ Public Module Tests
         Next
         CheckEq(many.Count, SentJobList.MaxEntries, "sent jobs: the list does not grow without end")
         Check(many.Find("P", SentJobList.MaxEntries + 50, "d") IsNot Nothing AndAlso many.Find("P", 1, "d") Is Nothing, "sent jobs: the newest are the ones kept")
+    End Sub
+
+    ' ------------------------------------------------------------ office billing
+
+    ''' <summary>
+    ''' Stands in for the office's GitHub repository: files with a Sha each, folders whose Sha changes when
+    ''' anything inside changes, and a write that is refused when the caller's idea of the file is out of date.
+    ''' </summary>
+    Private Class FakeStorage
+        Implements IOfficeStorage
+
+        Public ReadOnly Files As New SortedDictionary(Of String, Byte())(StringComparer.Ordinal)
+        Public Lists As Integer
+        Public Reads As Integer
+        Public Writes As Integer
+        ''' <summary>When set, every request fails with this.</summary>
+        Public Failure As OfficeStorageException
+        ''' <summary>The next this-many writes are refused as "changed by another PC".</summary>
+        Public ConflictsToRaise As Integer
+
+        Public Shared Function ShaOf(content As Byte()) As String
+            Using sha As SHA1 = SHA1.Create()
+                Return BitConverter.ToString(sha.ComputeHash(content)).Replace("-", "").ToLowerInvariant()
+            End Using
+        End Function
+
+        Private Function FolderSha(folder As String) As String
+            Dim prefix As String = If(folder.Length = 0, "", folder & "/")
+            Dim sb As New StringBuilder()
+            For Each pair In Files
+                If pair.Key.StartsWith(prefix, StringComparison.Ordinal) Then sb.Append(pair.Key).Append(":"c).Append(ShaOf(pair.Value)).Append(";"c)
+            Next
+            Return ShaOf(Encoding.UTF8.GetBytes(sb.ToString()))
+        End Function
+
+        Public Function List(path As String) As List(Of RemoteEntry) Implements IOfficeStorage.List
+            If Failure IsNot Nothing Then Throw Failure
+            Lists += 1
+            Dim folder As String = If(path, "").Trim("/"c)
+            Dim prefix As String = If(folder.Length = 0, "", folder & "/")
+            Dim result As New List(Of RemoteEntry)()
+            Dim seen As New HashSet(Of String)()
+            For Each pair In Files
+                If Not pair.Key.StartsWith(prefix, StringComparison.Ordinal) Then Continue For
+                Dim rest As String = pair.Key.Substring(prefix.Length)
+                Dim slash As Integer = rest.IndexOf("/"c)
+                If slash < 0 Then
+                    result.Add(New RemoteEntry() With {.Name = rest, .Path = pair.Key, .Sha = ShaOf(pair.Value), .Size = pair.Value.Length})
+                ElseIf seen.Add(rest.Substring(0, slash)) Then
+                    Dim child As String = prefix & rest.Substring(0, slash)
+                    result.Add(New RemoteEntry() With {.Name = rest.Substring(0, slash), .Path = child, .Sha = FolderSha(child), .IsFolder = True})
+                End If
+            Next
+            Return result
+        End Function
+
+        Public Function Read(path As String) As Byte() Implements IOfficeStorage.Read
+            If Failure IsNot Nothing Then Throw Failure
+            Reads += 1
+            Return Files(path)
+        End Function
+
+        Public Function Write(path As String, content As Byte(), knownSha As String) As String Implements IOfficeStorage.Write
+            If Failure IsNot Nothing Then Throw Failure
+            If ConflictsToRaise > 0 Then
+                ConflictsToRaise -= 1
+                Throw New OfficeStorageException("The file was changed by another PC at the same moment.", isConflict:=True)
+            End If
+            Dim current As String = If(Files.ContainsKey(path), ShaOf(Files(path)), "")
+            If current <> If(knownSha, "") Then Throw New OfficeStorageException("The file was changed by another PC at the same moment.", isConflict:=True)
+            Writes += 1
+            Files(path) = content
+            Return ShaOf(content)
+        End Function
+    End Class
+
+    Private Function OfficeJobRow(id As Long, billing As String, pages As Integer, total As Decimal, printedAt As DateTime, Optional doc As String = "Letter.docx") As JobRecord
+        Return New JobRecord() With {.Id = id, .PrintedAt = printedAt, .UserName = "ignored", .Computer = "ignored", .Printer = "Office LaserJet",
+                                     .Document = doc, .BillingNumber = billing, .Pages = pages, .IsColor = False, .PricePerPage = 0.1D, .Total = total}
+    End Function
+
+    Private Sub TestOfficeFiles()
+        ' The office key: one line of text that carries repository, token and code.
+        Dim key As OfficeKey = OfficeKey.Create("DonnyIRIS/PrintBill-office-data", "github_pat_EXAMPLE_not_real")
+        Check(key.IsUsable AndAlso key.Code.Length = 32, "office key: a new key has a 32-byte code")
+        Check(Not key.Code.SequenceEqual(OfficeKey.Create("a/b", "t").Code), "office key: every new key has its own code")
+        Dim text As String = key.ToText()
+        Check(text.StartsWith("PBOFFICE1-") AndAlso Not text.Contains(" ") AndAlso Not text.Contains(vbLf), "office key: one unbroken line")
+        Check(Not text.Contains("github_pat_EXAMPLE"), "office key: the token is not readable at a glance")
+        Dim back As OfficeKey = OfficeKey.Parse("  " & text.Substring(0, 20) & vbCrLf & text.Substring(20) & "  ")
+        Check(back IsNot Nothing, "office key: read back, even pasted with a line break and spaces")
+        CheckEq(back.Repo, "DonnyIRIS/PrintBill-office-data", "office key: repository")
+        CheckEq(back.Token, "github_pat_EXAMPLE_not_real", "office key: token")
+        Check(back.Code.SequenceEqual(key.Code), "office key: code")
+        CheckEq(back.Branch, "", "office key: no branch unless one was given")
+        CheckEq(OfficeKey.Parse(OfficeKey.Create("a/b", "t", "ci/office-test").ToText()).Branch, "ci/office-test", "office key: a branch travels with it")
+        For Each bad In {"", "hello", "PBOFFICE1-", "PBOFFICE1-!!!!", text.Substring(0, text.Length - 9), "PBOFFICE2-" & text.Substring(10),
+                         OfficeKey.Create("not a repo", "t").ToText(), OfficeKey.Create("a/b", "").ToText(), OfficeKey.Create("a/b", "t", "../x").ToText()}
+            Check(OfficeKey.Parse(bad) Is Nothing, "office key: refused - " & If(bad.Length > 24, bad.Substring(0, 24) & "…", bad))
+        Next
+        Check(OfficeKey.Parse(Nothing) Is Nothing, "office key: nothing pasted")
+
+        ' Sealing: unreadable and unalterable without the code.
+        Dim plain As Byte() = Encoding.UTF8.GetBytes("Smith estate - 12 pages - $1.20 " & New String("x"c, 5000))
+        Dim sealed As Byte() = OfficeFiles.Seal(plain, key.Code)
+        Check(OfficeFiles.Open(sealed, key.Code).SequenceEqual(plain), "seal: what goes in comes out")
+        Check(sealed.Length < plain.Length, "seal: it is compressed (" & sealed.Length.ToString() & " of " & plain.Length.ToString() & " bytes)")
+        Check(Encoding.ASCII.GetString(sealed).IndexOf("Smith", StringComparison.Ordinal) < 0, "seal: the client name is not readable in it")
+        Check(Not OfficeFiles.Seal(plain, key.Code).SequenceEqual(sealed), "seal: sealing the same thing twice gives different bytes")
+        Check(OfficeFiles.Open(sealed, OfficeKey.Create("a/b", "t").Code) Is Nothing, "seal: another office's code opens nothing")
+        Dim rnd As New Random(5)
+        Dim allCaught As Boolean = True
+        For i As Integer = 1 To 200
+            Dim altered As Byte() = DirectCast(sealed.Clone(), Byte())
+            Dim at As Integer = rnd.Next(altered.Length)
+            altered(at) = CByte(altered(at) Xor CByte(1 << rnd.Next(8)))
+            If OfficeFiles.Open(altered, key.Code) IsNot Nothing Then allCaught = False
+        Next
+        Check(allCaught, "seal: 200 single-bit changes anywhere in the file are all caught")
+        Dim cut(sealed.Length - 2) As Byte
+        Array.Copy(sealed, cut, cut.Length)
+        Check(OfficeFiles.Open(cut, key.Code) Is Nothing, "seal: a file that was cut short is refused")
+        Check(OfficeFiles.Open(New Byte() {1, 2, 3}, key.Code) Is Nothing AndAlso OfficeFiles.Open(Nothing, key.Code) Is Nothing, "seal: junk and nothing are refused")
+        Check(OfficeFiles.Open(OfficeFiles.Seal(New Byte() {}, key.Code), key.Code).Length = 0, "seal: an empty file survives")
+
+        ' A person's log becomes one file per month plus a names file.
+        Dim rows As New List(Of JobRecord) From {
+            OfficeJobRow(3, "1001", 12, 1.2D, New DateTime(2026, 12, 8, 15, 53, 0), "Living ""Revocable"" Trust – Müller.pdf"),
+            OfficeJobRow(1, "1001", 2, 0.2D, New DateTime(2026, 11, 30, 23, 59, 59)),
+            OfficeJobRow(2, "2002", 5, 0.5D, New DateTime(2026, 12, 1, 0, 0, 0))}
+        Dim names As Dictionary(Of String, String) = Store.NewNameMap()
+        names("1001") = "Smith estate"
+        names("2002") = "   "
+        Dim t1 As New DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc)
+        Dim built As Dictionary(Of String, OfficeFile) = OfficeFiles.Build(rows, names, "FRONTDESK", "Dana", "1.7.21", t1)
+        CheckEq(String.Join(",", built.Keys.OrderBy(Function(k) k, StringComparer.Ordinal)), "2026-11,2026-12,names", "office file: a file per month, and one for names")
+        CheckEq(built("2026-11").Jobs.Count, 1, "office file: the last second of November is November's")
+        CheckEq(built("2026-12").Jobs.Count, 2, "office file: midnight on the 1st is December's")
+        CheckEq(built("2026-12").Jobs(0).Id, 2L, "office file: jobs are in time order")
+        CheckEq(built("names").Clients.Count, 1, "office file: only billing numbers that have a name are sent")
+        Dim again As Dictionary(Of String, OfficeFile) = OfficeFiles.Build(rows.AsEnumerable().Reverse(), names, "FRONTDESK", "Dana", "1.7.22", t1.AddHours(3))
+        CheckEq(OfficeFiles.ContentHash(again("2026-12")), OfficeFiles.ContentHash(built("2026-12")), "office file: same billing, same fingerprint, whenever and in whatever order it is built")
+        rows(0).Total = 1.3D
+        Check(OfficeFiles.ContentHash(OfficeFiles.Build(rows, names, "FRONTDESK", "Dana", "1.7.21", t1)("2026-12")) <> OfficeFiles.ContentHash(built("2026-12")), "office file: a changed amount changes the fingerprint")
+        rows(0).Total = 1.2D
+
+        Dim json As Byte() = OfficeFiles.ToJson(built("2026-12"))
+        Dim read As OfficeFile = OfficeFiles.FromJson(json)
+        Check(read IsNot Nothing, "office file: read back")
+        CheckEq(read.User & "@" & read.Computer, "Dana@FRONTDESK", "office file: whose it is")
+        Dim records As List(Of JobRecord) = read.ToRecords()
+        CheckEq(records.Count, 2, "office file: both jobs")
+        CheckEq(records(1).Document, "Living ""Revocable"" Trust – Müller.pdf", "office file: quotes, a dash and an umlaut in a document name survive")
+        CheckEq(records(1).PrintedAt, New DateTime(2026, 12, 8, 15, 53, 0), "office file: the time survives to the second")
+        CheckEq(records(1).Total, 1.2D, "office file: the amount survives exactly")
+        CheckEq(records(1).UserName & "@" & records(1).Computer, "Dana@FRONTDESK", "office file: each job says who printed it and where")
+        CheckEq(records(1).Id, 0L, "office file: another person's job carries no record number of this PC")
+        CheckEq(read.WrittenAt.ToUniversalTime(), t1, "office file: when it was written")
+        Check(OfficeFiles.FromJson(Encoding.UTF8.GetBytes("{""v"":2,""month"":""2026-12""}")) Is Nothing, "office file: a file from a newer format is not guessed at")
+        Check(OfficeFiles.FromJson(Encoding.UTF8.GetBytes("{""v"":1,""month"":""../../x""}")) Is Nothing, "office file: a month that is not a month is refused")
+        Check(OfficeFiles.FromJson(Encoding.UTF8.GetBytes("not json")) Is Nothing, "office file: text that is not a file is refused")
+        Dim bare As OfficeFile = OfficeFiles.FromJson(Encoding.UTF8.GetBytes("{""v"":1,""month"":""2026-12"",""jobs"":[{""at"":""yesterday"",""pages"":-4},{""at"":""2026-12-02T10:00:00"",""pages"":-4,""total"":-1}]}"))
+        Check(bare IsNot Nothing AndAlso bare.ToRecords().Count = 1, "office file: a job without a usable time is left out")
+        Check(bare.ToRecords()(0).Pages = 0 AndAlso bare.ToRecords()(0).Total = 0D, "office file: negative pages and amounts are not taken over")
+
+        ' Names in the repository say nothing about who works there.
+        Dim origin As String = OfficeFiles.OriginName(key.Code, "FRONTDESK", "Dana")
+        CheckEq(origin.Length, 20, "office file: a person's files go by 20 characters")
+        CheckEq(OfficeFiles.OriginName(key.Code, "frontdesk", " dana "), origin, "office file: the same person whatever the letter case")
+        Check(OfficeFiles.OriginName(key.Code, "FRONTDESK", "Tom") <> origin, "office file: another person, another name")
+        Check(OfficeFiles.OriginName(OfficeKey.Create("a/b", "t").Code, "FRONTDESK", "Dana") <> origin, "office file: the name cannot be worked out without the office code")
+        CheckEq(OfficeFiles.PathFor("2026-12", origin), "logs/2026-12/" & origin & ".pbl", "office file: where a month's file lives")
+        CheckEq(OfficeFiles.PathFor("names", origin), "names/" & origin & ".pbl", "office file: where the names file lives")
+        Check(OfficeFiles.IsMonthKey("2026-12") AndAlso Not OfficeFiles.IsMonthKey("2026-13") AndAlso Not OfficeFiles.IsMonthKey("names") AndAlso Not OfficeFiles.IsMonthKey(Nothing), "office file: what counts as a month")
+    End Sub
+
+    Private Sub TestOfficeSync()
+        Dim key As OfficeKey = OfficeKey.Create("DonnyIRIS/PrintBill-office-data", "token")
+        Dim storage As New FakeStorage()
+        Dim danaDir As String = IO.Path.Combine(_tmp, "office-dana")
+        Dim tomDir As String = IO.Path.Combine(_tmp, "office-tom")
+        Directory.CreateDirectory(danaDir)
+        Directory.CreateDirectory(tomDir)
+        Dim now As New DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc)
+        Dim noNames As Dictionary(Of String, String) = Store.NewNameMap()
+
+        Dim danaRows As New List(Of JobRecord) From {
+            OfficeJobRow(1, "1001", 2, 0.2D, New DateTime(2026, 11, 20, 9, 0, 0)),
+            OfficeJobRow(2, "1001", 12, 1.2D, New DateTime(2026, 12, 8, 15, 53, 0), "Trust.pdf"),
+            OfficeJobRow(3, "2002", 5, 0.5D, New DateTime(2026, 12, 8, 16, 10, 0))}
+        Dim danaNames As Dictionary(Of String, String) = Store.NewNameMap()
+        danaNames("1001") = "Smith estate"
+        Dim tomRows As New List(Of JobRecord) From {OfficeJobRow(1, "1001", 30, 3D, New DateTime(2026, 12, 9, 10, 0, 0), "Deed.pdf")}
+
+        Dim r As OfficeSyncResult = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now)
+        Check(r.Ok, "office: Dana's first round goes through - " & r.Problem)
+        CheckEq(r.Uploaded, 3, "office: November, December and her client names are sent")
+        CheckEq(r.Downloaded, 0, "office: nobody else has sent anything yet")
+        CheckEq(storage.Files.Count, 3, "office: three files in the repository")
+        Check(storage.Files.Keys.All(Function(k) Not k.ToLowerInvariant().Contains("dana") AndAlso Not k.ToLowerInvariant().Contains("frontdesk")), "office: no file name says who she is")
+        Check(storage.Files.Values.All(Function(v) Encoding.UTF8.GetString(v).IndexOf("Smith", StringComparison.Ordinal) < 0 AndAlso Encoding.UTF8.GetString(v).IndexOf("Trust", StringComparison.Ordinal) < 0),
+              "office: nothing in the repository can be read")
+
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddMinutes(1))
+        Check(r.Ok, "office: Tom's first round goes through - " & r.Problem)
+        CheckEq(r.Uploaded, 1, "office: Tom sends his December (he has no client names, so no names file)")
+        CheckEq(r.Downloaded, 3, "office: and receives Dana's three files")
+        Dim atTom As OfficeData = OfficeSync.LoadReceived(tomDir)
+        CheckEq(atTom.Records.Count, 3, "office: Tom's PC has Dana's three jobs")
+        Check(atTom.Records.All(Function(x) x.UserName = "Dana" AndAlso x.Computer = "FRONTDESK"), "office: each marked as Dana's, printed at FRONTDESK")
+        CheckEq(atTom.Records.Sum(Function(x) x.Total), 1.9D, "office: with the right amounts")
+        CheckEq(atTom.Names("1001"), "Smith estate", "office: and the client name she entered")
+        CheckEq(atTom.People.Count, 1, "office: one other person")
+        CheckEq(atTom.People(0).User & "/" & atTom.People(0).Jobs.ToString(), "Dana/3", "office: Dana, three jobs")
+        CheckEq(atTom.People(0).LastSent.ToUniversalTime(), now, "office: and when she last sent")
+
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddMinutes(2))
+        CheckEq(r.Uploaded.ToString() & "/" & r.Downloaded.ToString(), "0/1", "office: Dana's next round sends nothing new and receives Tom's file")
+        Dim atDana As OfficeData = OfficeSync.LoadReceived(danaDir)
+        CheckEq(atDana.Records.Count, 1, "office: Dana's PC has Tom's job")
+        CheckEq(atDana.Records(0).Document & " by " & atDana.Records(0).UserName, "Deed.pdf by Tom", "office: his document, his name")
+
+        ' The whole office for December, by client: what the one person running the report sees.
+        Dim everyone As List(Of JobRecord) = danaRows.Concat(atDana.Records).ToList()
+        Dim december As MonthReport = Store.BuildMonthReport(everyone, danaNames, New DateTime(2026, 12, 1))
+        CheckEq(december.Total.Amount, 4.7D, "office: December for everyone comes to 4.70")
+        CheckEq(december.Lines.First(Function(x) x.BillingNumber = "1001").Amount, 4.2D, "office: client 1001 is Dana's 1.20 plus Tom's 3.00")
+        CheckEq(december.Lines.First(Function(x) x.BillingNumber = "1001").Jobs, 2, "office: two jobs for that client, from two people")
+
+        ' Nothing changed: one question to the repository, nothing fetched, nothing sent.
+        Dim listsBefore As Integer = storage.Lists
+        Dim readsBefore As Integer = storage.Reads
+        Dim writesBefore As Integer = storage.Writes
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddMinutes(20))
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddMinutes(35))
+        Check(r.Ok AndAlso r.Uploaded = 0 AndAlso r.Downloaded = 0, "office: a round with nothing new does nothing")
+        CheckEq(storage.Lists - listsBefore, 4, "office: the round after his own upload looks at the two folders it changed (3 questions), the next one asks just once")
+        CheckEq((storage.Reads - readsBefore).ToString() & "/" & (storage.Writes - writesBefore).ToString(), "0/0", "office: and neither fetches nor sends")
+
+        ' Dana corrects an amount: only December is sent again, and Tom gets the corrected job.
+        danaRows(1).Total = 2.4D
+        danaRows(1).Pages = 24
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(1))
+        CheckEq(r.Uploaded, 1, "office: an edited job sends its month again, and only that")
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(1).AddMinutes(1))
+        CheckEq(r.Downloaded, 1, "office: Tom fetches the one changed file")
+        CheckEq(OfficeSync.LoadReceived(tomDir).Records.First(Function(x) x.Document = "Trust.pdf").Total, 2.4D, "office: and sees the corrected amount")
+        CheckEq(OfficeSync.LoadReceived(tomDir).Records.Count, 3, "office: with no job doubled")
+
+        ' Dana's November job is removed from her log: it disappears for Tom too.
+        danaRows.RemoveAt(0)
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(2))
+        CheckEq(r.Uploaded, 1, "office: a month that became empty is sent once more, empty")
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(2).AddMinutes(1))
+        CheckEq(OfficeSync.LoadReceived(tomDir).Records.Count, 2, "office: the removed job is gone on Tom's PC")
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(3))
+        CheckEq(r.Uploaded, 0, "office: the empty month is not sent over and over")
+
+        ' Two PCs write at the same moment: the one that is refused looks again and gets through.
+        tomRows.Add(OfficeJobRow(2, "3003", 1, 0.1D, New DateTime(2026, 12, 9, 11, 0, 0)))
+        storage.ConflictsToRaise = 1
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(4))
+        Check(r.Ok AndAlso r.Uploaded = 1, "office: a write refused because another PC wrote first is tried again and goes through - " & r.Problem)
+
+        ' A PC with another office's key in the same repository: its files are never used.
+        Dim strangerDir As String = IO.Path.Combine(_tmp, "office-stranger")
+        Directory.CreateDirectory(strangerDir)
+        Dim otherKey As OfficeKey = OfficeKey.Create("DonnyIRIS/PrintBill-office-data", "token")
+        r = New OfficeSync(storage, otherKey, strangerDir).Run(New List(Of JobRecord) From {OfficeJobRow(1, "9999", 500, 500D, New DateTime(2026, 12, 9, 12, 0, 0))}, noNames, "LAPTOP", "Stranger", "1.7.21", now.AddHours(5))
+        Check(r.Ok AndAlso r.Unreadable > 0, "office: a PC with a different office key is told it cannot read the others' files")
+        CheckEq(OfficeSync.LoadReceived(strangerDir).Records.Count, 0, "office: and has received nothing")
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(5).AddMinutes(1))
+        Check(r.Unreadable = 1, "office: Dana's PC cannot read the stranger's file either")
+        Check(Not OfficeSync.LoadReceived(danaDir).Records.Any(Function(x) x.BillingNumber = "9999"), "office: and never shows its 500.00")
+        CheckEq(OfficeSync.LoadReceived(danaDir).Records.Count, 2, "office: while Tom's two jobs are all there")
+
+        ' A file somebody put there by hand, and one that was tampered with.
+        Dim tomPath As String = OfficeFiles.PathFor("2026-12", OfficeFiles.OriginName(key.Code, "BACKOFFICE", "Tom"))
+        Dim tampered As Byte() = DirectCast(storage.Files(tomPath).Clone(), Byte())
+        tampered(tampered.Length \ 2) = CByte(tampered(tampered.Length \ 2) Xor 1)
+        storage.Files(tomPath) = tampered
+        storage.Files("logs/2026-12/readme.txt") = Encoding.UTF8.GetBytes("hello")
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(6))
+        Check(r.Ok AndAlso r.Unreadable >= 1, "office: a file that was altered in the repository is refused")
+        Check(Not OfficeSync.LoadReceived(danaDir).Records.Any(Function(x) x.UserName = "Tom"), "office: and what it used to say is no longer shown")
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(6).AddMinutes(1))
+        CheckEq(r.Uploaded, 1, "office: Tom's PC notices its file is not what it sent and sends it again")
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(6).AddMinutes(2))
+        CheckEq(OfficeSync.LoadReceived(danaDir).Records.Where(Function(x) x.UserName = "Tom").Count(), 2, "office: after which Dana has his jobs again")
+
+        ' GitHub cannot be reached, or the token has expired: what was received stays, and the reason is given.
+        storage.Failure = New OfficeStorageException("GitHub did not accept the office's access token.", isAccessProblem:=True)
+        danaRows.Add(OfficeJobRow(9, "1001", 1, 0.1D, New DateTime(2026, 12, 9, 14, 0, 0)))
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(7))
+        Check(Not r.Ok AndAlso r.AccessProblem, "office: a refused token is reported as something that will not fix itself")
+        Check(r.Problem.Contains("access token"), "office: in words")
+        CheckEq(OfficeSync.LoadReceived(danaDir).Records.Count, 2, "office: what was received earlier is still there")
+        storage.Failure = Nothing
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(8))
+        Check(r.Ok AndAlso r.Uploaded = 1, "office: once it works again, the job printed meanwhile is sent")
+
+        ' The repository is emptied (to start over): every PC sends its own billing again by itself.
+        storage.Files.Clear()
+        r = New OfficeSync(storage, key, danaDir).Run(danaRows, danaNames, "FRONTDESK", "Dana", "1.7.21", now.AddHours(9))
+        Check(r.Ok AndAlso r.Uploaded = 2, "office: after the repository is emptied Dana's December and names go up again - " & r.Uploaded.ToString() & " " & r.Problem)
+        CheckEq(OfficeSync.LoadReceived(danaDir).Records.Count, 0, "office: and what had been received from others is dropped until they send again")
+        r = New OfficeSync(storage, key, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(9).AddMinutes(1))
+        Check(r.Ok AndAlso r.Uploaded = 1 AndAlso r.Downloaded = 2, "office: Tom's PC does the same and receives Dana's")
+
+        ' A new office key on a PC: nothing received under the old one is kept.
+        Dim newKey As OfficeKey = OfficeKey.Create("DonnyIRIS/PrintBill-office-data", "token")
+        Dim fresh As New FakeStorage()
+        r = New OfficeSync(fresh, newKey, tomDir).Run(tomRows, noNames, "BACKOFFICE", "Tom", "1.7.21", now.AddHours(10))
+        Check(r.Ok AndAlso r.Uploaded = 1, "office: with a new office key everything is sent afresh")
+        CheckEq(OfficeSync.LoadReceived(tomDir).Records.Count, 0, "office: and nothing from the old key is mixed in")
+
+        ' Two people named the same client differently: the name entered last is the one shown.
+        Dim annDir As String = IO.Path.Combine(_tmp, "office-ann")
+        Directory.CreateDirectory(annDir)
+        Dim common As New FakeStorage()
+        Dim early As Dictionary(Of String, String) = Store.NewNameMap()
+        early("1001") = "Smith"
+        Dim late As Dictionary(Of String, String) = Store.NewNameMap()
+        late("1001") = "Smith estate (probate)"
+        Dim oneJob As New List(Of JobRecord) From {OfficeJobRow(1, "1001", 1, 0.1D, New DateTime(2026, 12, 9, 9, 0, 0))}
+        Dim k3 As OfficeKey = OfficeKey.Create("a/b", "t")
+        Dim d1 As String = IO.Path.Combine(_tmp, "office-n1")
+        Dim d2 As String = IO.Path.Combine(_tmp, "office-n2")
+        Directory.CreateDirectory(d1)
+        Directory.CreateDirectory(d2)
+        Dim r1 As OfficeSyncResult = New OfficeSync(common, k3, d1).Run(oneJob, early, "PC1", "Ben", "1", now)
+        Dim r2 As OfficeSyncResult = New OfficeSync(common, k3, d2).Run(oneJob, late, "PC2", "Cy", "1", now.AddDays(1))
+        r = New OfficeSync(common, k3, annDir).Run(New List(Of JobRecord)(), noNames, "PC3", "Ann", "1", now.AddDays(2))
+        Check(r1.Ok AndAlso r2.Ok AndAlso r.Ok AndAlso r.Uploaded = 0, "office: a person with no printing sends nothing and still receives")
+        CheckEq(OfficeSync.LoadReceived(annDir).Names("1001"), "Smith estate (probate)", "office: of two names for one client, the later one is shown")
+        CheckEq(OfficeSync.LoadReceived(annDir).People.Count, 2, "office: two people seen")
+        CheckEq(OfficeSync.LoadReceived(IO.Path.Combine(_tmp, "office-nobody")).Records.Count, 0, "office: a PC that never took part has nothing received")
+    End Sub
+
+    ''' <summary>
+    ''' A stand-in for api.github.com on this machine that answers the three "contents" requests PrintBill makes
+    ''' the way GitHub does: folder listings, raw file bytes, and writes that need the right Sha and a good token.
+    ''' </summary>
+    Private Class FakeGitHub
+        Implements IDisposable
+
+        Public ReadOnly Storage As New FakeStorage()
+        Public ReadOnly Address As String
+        Public GoodToken As String = "good-token"
+        Public LastAgent As String = ""
+        Public LastApiVersion As String = ""
+        Public LastBranch As String = ""
+        Private ReadOnly _listener As New HttpListener()
+        Private ReadOnly _thread As Thread
+
+        Public Sub New()
+            Dim port As Integer
+            Dim probe As New TcpListener(IPAddress.Loopback, 0)
+            probe.Start()
+            port = DirectCast(probe.LocalEndpoint, IPEndPoint).Port
+            probe.Stop()
+            Address = "http://127.0.0.1:" & port.ToString()
+            _listener.Prefixes.Add(Address & "/")
+            _listener.Start()
+            _thread = New Thread(AddressOf Serve) With {.IsBackground = True}
+            _thread.Start()
+        End Sub
+
+        Private Sub Serve()
+            Do
+                Dim context As HttpListenerContext
+                Try
+                    context = _listener.GetContext()
+                Catch
+                    Return
+                End Try
+                Try
+                    Handle(context)
+                Catch ex As Exception
+                    Try
+                        Reply(context, 500, "{""message"":""" & ex.Message.Replace("""", "'") & """}")
+                    Catch
+                    End Try
+                End Try
+            Loop
+        End Sub
+
+        Private Shared Sub Reply(context As HttpListenerContext, status As Integer, body As String)
+            Dim bytes As Byte() = Encoding.UTF8.GetBytes(body)
+            context.Response.StatusCode = status
+            context.Response.ContentType = "application/json"
+            context.Response.OutputStream.Write(bytes, 0, bytes.Length)
+            context.Response.Close()
+        End Sub
+
+        Private Shared Function Quote(text As String) As String
+            Return """" & text.Replace("\", "\\").Replace("""", "\""") & """"
+        End Function
+
+        Private Sub Handle(context As HttpListenerContext)
+            Dim request As HttpListenerRequest = context.Request
+            LastAgent = If(request.UserAgent, "")
+            LastApiVersion = If(request.Headers("X-GitHub-Api-Version"), "")
+            If request.Headers("Authorization") <> "Bearer " & GoodToken Then
+                Reply(context, 401, "{""message"":""Bad credentials""}")
+                Return
+            End If
+            Const prefix As String = "/repos/office/billing/contents"
+            Dim rawPath As String = Uri.UnescapeDataString(request.Url.AbsolutePath)
+            If Not rawPath.StartsWith(prefix, StringComparison.Ordinal) Then
+                Reply(context, 404, "{""message"":""Not Found""}")
+                Return
+            End If
+            Dim path As String = rawPath.Substring(prefix.Length).Trim("/"c)
+            If request.HttpMethod = "GET" Then
+                LastBranch = If(request.QueryString("ref"), "")
+                If Storage.Files.ContainsKey(path) Then
+                    If If(request.Headers("Accept"), "").Contains("raw") Then
+                        context.Response.StatusCode = 200
+                        context.Response.ContentType = "application/octet-stream"
+                        context.Response.OutputStream.Write(Storage.Files(path), 0, Storage.Files(path).Length)
+                        context.Response.Close()
+                    Else
+                        Reply(context, 200, "{""name"":" & Quote(path) & ",""type"":""file""}")
+                    End If
+                    Return
+                End If
+                Dim entries As List(Of RemoteEntry) = Storage.List(path)
+                If entries.Count = 0 Then
+                    Reply(context, 404, If(path.Length = 0 AndAlso Storage.Files.Count = 0, "{""message"":""This repository is empty.""}", "{""message"":""Not Found""}"))
+                    Return
+                End If
+                Reply(context, 200, "[" & String.Join(",", entries.Select(Function(e) "{""name"":" & Quote(e.Name) & ",""path"":" & Quote(e.Path) & ",""sha"":" & Quote(e.Sha) &
+                                                                           ",""size"":" & e.Size.ToString() & ",""type"":" & Quote(If(e.IsFolder, "dir", "file")) & ",""url"":""ignored""}")) & "]")
+            ElseIf request.HttpMethod = "PUT" Then
+                Dim body As String
+                Using reader As New StreamReader(request.InputStream, Encoding.UTF8)
+                    body = reader.ReadToEnd()
+                End Using
+                Dim content As String = Field(body, "content")
+                Dim sha As String = Field(body, "sha")
+                LastBranch = Field(body, "branch")
+                If Field(body, "message").Length = 0 Then
+                    Reply(context, 422, "{""message"":""Invalid request. 'message' wasn't supplied.""}")
+                    Return
+                End If
+                Dim existed As Boolean = Storage.Files.ContainsKey(path)
+                Try
+                    Dim newSha As String = Storage.Write(path, Convert.FromBase64String(content), sha)
+                    Reply(context, If(existed, 200, 201), "{""content"":{""name"":" & Quote(path) & ",""sha"":" & Quote(newSha) & "},""commit"":{""sha"":""abc""}}")
+                Catch ex As OfficeStorageException
+                    Reply(context, If(sha.Length = 0, 422, 409), "{""message"":""" & If(sha.Length = 0, "Invalid request. 'sha' wasn't supplied.", path & " does not match") & """}")
+                End Try
+            Else
+                Reply(context, 405, "{""message"":""no""}")
+            End If
+        End Sub
+
+        ''' <summary>The value of a string field in a small JSON body ("" when it is not there).</summary>
+        Private Shared Function Field(json As String, name As String) As String
+            Dim marker As String = """" & name & """:"""
+            Dim start As Integer = json.IndexOf(marker, StringComparison.Ordinal)
+            If start < 0 Then Return ""
+            start += marker.Length
+            Dim finish As Integer = json.IndexOf(""""c, start)
+            Return json.Substring(start, finish - start).Replace("\/", "/")
+        End Function
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            Try
+                _listener.Stop()
+                _listener.Close()
+            Catch
+            End Try
+        End Sub
+    End Class
+
+    Private Sub TestGitHubFiles()
+        Using github As New FakeGitHub()
+            Dim key As New OfficeKey() With {.Repo = "office/billing", .Token = "good-token", .Code = OfficeKey.Create("a/b", "t").Code}
+            Dim files As New GitHubFiles(key, "PrintBill/1.7.21", github.Address)
+
+            CheckEq(files.List("").Count, 0, "github: an empty repository lists as empty, not as an error")
+            CheckEq(files.List("logs/2026-12").Count, 0, "github: a folder nobody has written to lists as empty")
+
+            Dim content As Byte() = Encoding.UTF8.GetBytes("sealed bytes " & ChrW(0) & ChrW(255) & " with anything in them")
+            Dim sha As String = files.Write("logs/2026-12/abc def.pbl", content, "")
+            CheckEq(sha, FakeStorage.ShaOf(content), "github: a new file is written and its Sha comes back")
+            CheckEq(github.LastAgent, "PrintBill/1.7.21", "github: requests say they come from PrintBill")
+            CheckEq(github.LastApiVersion, "2022-11-28", "github: and which form of GitHub's requests they use")
+            CheckEq(github.LastBranch, "", "github: no branch is named unless the key has one")
+            Check(files.Read("logs/2026-12/abc def.pbl").SequenceEqual(content), "github: the file reads back byte for byte, even with a space in its name")
+
+            Dim top As List(Of RemoteEntry) = files.List("")
+            Check(top.Count = 1 AndAlso top(0).IsFolder AndAlso top(0).Name = "logs", "github: the top lists the logs folder")
+            Dim month As List(Of RemoteEntry) = files.List("logs/2026-12")
+            Check(month.Count = 1 AndAlso Not month(0).IsFolder AndAlso month(0).Sha = sha AndAlso month(0).Size = content.Length, "github: the month folder lists the file with its Sha and size")
+
+            Dim changed As Byte() = Encoding.UTF8.GetBytes("changed")
+            Dim sha2 As String = files.Write("logs/2026-12/abc def.pbl", changed, sha)
+            Check(sha2 <> sha AndAlso files.Read("logs/2026-12/abc def.pbl").SequenceEqual(changed), "github: replacing a file with its current Sha works")
+            Dim conflict As OfficeStorageException = Nothing
+            Try
+                files.Write("logs/2026-12/abc def.pbl", content, sha)
+            Catch ex As OfficeStorageException
+                conflict = ex
+            End Try
+            Check(conflict IsNot Nothing AndAlso conflict.IsConflict, "github: replacing it with an out-of-date Sha is reported as changed by another PC")
+            conflict = Nothing
+            Try
+                files.Write("logs/2026-12/abc def.pbl", content, "")
+            Catch ex As OfficeStorageException
+                conflict = ex
+            End Try
+            Check(conflict IsNot Nothing AndAlso conflict.IsConflict, "github: so is writing over an existing file as if it were new")
+
+            ' A whole round of two people through the real requests.
+            Dim d1 As String = IO.Path.Combine(_tmp, "gh-dana")
+            Dim d2 As String = IO.Path.Combine(_tmp, "gh-tom")
+            Directory.CreateDirectory(d1)
+            Directory.CreateDirectory(d2)
+            github.Storage.Files.Clear()
+            Dim now As New DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc)
+            Dim danaRows As New List(Of JobRecord) From {OfficeJobRow(1, "1001", 12, 1.2D, New DateTime(2026, 12, 8, 15, 53, 0), "Trust.pdf")}
+            Dim tomRows As New List(Of JobRecord) From {OfficeJobRow(1, "1001", 30, 3D, New DateTime(2026, 12, 9, 10, 0, 0), "Deed.pdf")}
+            Dim r1 As OfficeSyncResult = New OfficeSync(files, key, d1).Run(danaRows, Store.NewNameMap(), "FRONTDESK", "Dana", "1.7.21", now)
+            Dim r2 As OfficeSyncResult = New OfficeSync(files, key, d2).Run(tomRows, Store.NewNameMap(), "BACKOFFICE", "Tom", "1.7.21", now)
+            Dim r3 As OfficeSyncResult = New OfficeSync(files, key, d1).Run(danaRows, Store.NewNameMap(), "FRONTDESK", "Dana", "1.7.21", now)
+            Check(r1.Ok AndAlso r2.Ok AndAlso r3.Ok, "github: three rounds through the requests go through - " & r1.Problem & r2.Problem & r3.Problem)
+            CheckEq(r1.Uploaded.ToString() & r2.Uploaded.ToString() & r2.Downloaded.ToString() & r3.Downloaded.ToString(), "1111", "github: each sends one file and receives the other's")
+            CheckEq(OfficeSync.LoadReceived(d1).Records(0).Document, "Deed.pdf", "github: Dana has Tom's job")
+            CheckEq(OfficeSync.LoadReceived(d2).Records(0).Document, "Trust.pdf", "github: Tom has Dana's")
+            danaRows(0).Total = 2D
+            r1 = New OfficeSync(files, key, d1).Run(danaRows, Store.NewNameMap(), "FRONTDESK", "Dana", "1.7.21", now.AddMinutes(15))
+            Check(r1.Ok AndAlso r1.Uploaded = 1, "github: a changed month replaces its file - " & r1.Problem)
+
+            ' A branch in the key is used for reading and writing.
+            Dim branchKey As New OfficeKey() With {.Repo = "office/billing", .Branch = "ci/office-test", .Token = "good-token", .Code = key.Code}
+            Dim onBranch As New GitHubFiles(branchKey, "PrintBill/1.7.21", github.Address)
+            onBranch.List("logs")
+            CheckEq(github.LastBranch, "ci/office-test", "github: a branch in the key is asked for when reading")
+            onBranch.Write("names/x.pbl", changed, "")
+            CheckEq(github.LastBranch, "ci/office-test", "github: and named when writing")
+
+            ' The token is refused, the repository is not there, GitHub cannot be reached.
+            Dim badToken As New GitHubFiles(New OfficeKey() With {.Repo = "office/billing", .Token = "expired", .Code = key.Code}, "PrintBill/1.7.21", github.Address)
+            Dim problem As OfficeStorageException = Nothing
+            Try
+                badToken.List("")
+            Catch ex As OfficeStorageException
+                problem = ex
+            End Try
+            Check(problem IsNot Nothing AndAlso problem.IsAccessProblem AndAlso problem.Message.Contains("access token"), "github: a refused token is an access problem, said in words")
+            Dim rBad As OfficeSyncResult = New OfficeSync(badToken, key, d1).Run(danaRows, Store.NewNameMap(), "FRONTDESK", "Dana", "1.7.21", now)
+            Check(Not rBad.Ok AndAlso rBad.AccessProblem, "github: and a round with it reports the same without throwing")
+
+            Dim noRepo As New GitHubFiles(New OfficeKey() With {.Repo = "office/elsewhere", .Token = "good-token", .Code = key.Code}, "PrintBill/1.7.21", github.Address)
+            problem = Nothing
+            Try
+                noRepo.List("")
+            Catch ex As OfficeStorageException
+                problem = ex
+            End Try
+            Check(problem IsNot Nothing AndAlso problem.IsAccessProblem AndAlso problem.Message.Contains("office/elsewhere"), "github: a repository the token cannot see is named in the message")
+
+            Dim nowhere As New GitHubFiles(key, "PrintBill/1.7.21", "http://127.0.0.1:9")
+            problem = Nothing
+            Try
+                nowhere.List("")
+            Catch ex As OfficeStorageException
+                problem = ex
+            End Try
+            Check(problem IsNot Nothing AndAlso Not problem.IsAccessProblem AndAlso problem.Message.StartsWith("GitHub could not be reached"), "github: no connection is not blamed on the token")
+        End Using
     End Sub
 
     Private Sub TestStoreSettings()

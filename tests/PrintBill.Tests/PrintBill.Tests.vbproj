@@ -31,6 +31,9 @@
     <Compile Include="..\..\PrintHealth.vb" Link="Core\PrintHealth.vb" />
     <Compile Include="..\..\PrinterProbe.vb" Link="Core\PrinterProbe.vb" />
     <Compile Include="..\..\SentJobs.vb" Link="Core\SentJobs.vb" />
+    <Compile Include="..\..\OfficeFile.vb" Link="Core\OfficeFile.vb" />
+    <Compile Include="..\..\GitHubFiles.vb" Link="Core\GitHubFiles.vb" />
+    <Compile Include="..\..\OfficeSync.vb" Link="Core\OfficeSync.vb" />
   </ItemGroup>
 
 </Project>

@@ -65,6 +65,14 @@ Public Class LogForm
     Private ReadOnly _btnExport As Button = Ui.MakeButton("Export to Excel…")
     Private ReadOnly _btnClose As Button = Ui.MakeButton("Close")
 
+    Private ReadOnly _office As OfficeLink
+    Private ReadOnly _lblShow As Label = Ui.MakeLabel("Sho&w:")
+    Private ReadOnly _cboScope As New ComboBox()
+    Private ReadOnly _lblOffice As New Label()
+    Private ReadOnly _btnOfficeRefresh As Button = Ui.MakeButton("Update now")
+    ''' <summary>Everyone else's billing as last received; Nothing while only this person's printing is shown.</summary>
+    Private _officeData As OfficeData
+
     ''' <summary>Everything in the chosen dates.</summary>
     Private _loaded As New List(Of JobRecord)()
     ''' <summary>_loaded narrowed by the search box.</summary>
@@ -100,11 +108,13 @@ Public Class LogForm
         End Function
     End Class
 
-    Public Sub New(store As Store, getSettings As Func(Of AppSettings), openSettings As Action, stopProgram As Action)
+    ''' <param name="office">How to get at everyone else's billing; Nothing when the program has no office billing at all (the tests' windows).</param>
+    Public Sub New(store As Store, getSettings As Func(Of AppSettings), openSettings As Action, stopProgram As Action, Optional office As OfficeLink = Nothing)
         _store = store
         _getSettings = getSettings
         _openSettings = openSettings
         _stopProgram = stopProgram
+        _office = office
 
         SuspendLayout()
         Ui.Prepare(Me)
@@ -126,6 +136,20 @@ Public Class LogForm
         ConfigureDate(_dtFrom)
         ConfigureDate(_dtTo)
         _btnAll.Margin = New Padding(3, 3, 16, 3)
+        ' Whose printing: this person's, or everyone's in the office. Only there when this PC takes part in office billing.
+        _cboScope.DropDownStyle = ComboBoxStyle.DropDownList
+        _cboScope.Items.Add("My printing")
+        _cboScope.Items.Add("Everyone in the office")
+        _cboScope.SelectedIndex = 0
+        _cboScope.Width = 200
+        _cboScope.Margin = New Padding(3, 1, 8, 3)
+        _lblShow.Margin = New Padding(11, 5, 3, 3)
+        _lblShow.Anchor = AnchorStyles.Top Or AnchorStyles.Left
+        _lblOffice.AutoSize = True
+        _lblOffice.UseMnemonic = False
+        _lblOffice.ForeColor = SystemColors.GrayText
+        _lblOffice.Margin = New Padding(8, 0, 3, 4)
+        _btnOfficeRefresh.Margin = New Padding(3, 0, 3, 2)
         Dim filters As FlowLayoutPanel = Ui.MakeFlow(
             Ui.MakeLabel("&Find client:"), _txtSearch,
             _btnToday, _btnThisMonth, _btnLastMonth, _btnAll,
@@ -133,7 +157,34 @@ Public Class LogForm
         filters.WrapContents = True
         filters.Dock = DockStyle.Fill
         filters.Padding = New Padding(8, 8, 8, 0)
-        root.Controls.Add(filters, 0, 0)
+        ' Its own row under the filters: whose printing, "Update now", and how fresh the others' printing is.
+        Dim officeRow As FlowLayoutPanel = Ui.MakeFlow(_lblShow, _cboScope, _btnOfficeRefresh, _lblOffice)
+        officeRow.Margin = New Padding(0)
+        officeRow.WrapContents = False
+        Dim fitOffice As Action = Sub() _lblOffice.MaximumSize = New Size(Math.Max(320, ClientSize.Width - 430), 0)
+        fitOffice()
+        AddHandler Resize, Sub() fitOffice()
+        Dim top As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Margin = New Padding(0)}
+        top.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
+        top.Controls.Add(filters)
+        top.Controls.Add(officeRow)
+        root.Controls.Add(top, 0, 0)
+        AddHandler _cboScope.SelectedIndexChanged, Sub()
+                                                       If _updating Then Return
+                                                       ShowOfficeControls()
+                                                       Reload()
+                                                   End Sub
+        AddHandler _btnOfficeRefresh.Click, Sub()
+                                                If _office Is Nothing Then Return
+                                                _btnOfficeRefresh.Enabled = False
+                                                _lblOffice.Text = "Sending and receiving…"
+                                                _office.Refresh(Sub()
+                                                                    If IsDisposed Then Return
+                                                                    _btnOfficeRefresh.Enabled = True
+                                                                    Reload()
+                                                                End Sub)
+                                            End Sub
+        ShowOfficeControls()
 
         ' ------------------------------------------------------------ tiles
         Dim tiles As New TableLayoutPanel() With {
@@ -448,14 +499,101 @@ Public Class LogForm
         If _dtFrom.Checked Then fromDate = _dtFrom.Value.Date
         If _dtTo.Checked Then toDate = _dtTo.Value.Date
         Try
-            _loaded = _store.GetJobs(fromDate, toDate, "")
-            _names = _store.GetClientNames()
+            LoadOffice()
+            _loaded = LoadJobs(fromDate, toDate)
+            _names = LoadNames()
         Catch ex As Exception
             Ui.Warn(Me, "The print log could not be read: " & ex.Message)
             Return
         End Try
+        ShowOfficeStatus()
         ApplySearch()
         RefreshMonths()
+    End Sub
+
+    ' ------------------------------------------------- everyone in the office
+
+    ''' <summary>True when the window is showing everyone's printing, not only this person's.</summary>
+    Private ReadOnly Property Everyone As Boolean
+        Get
+            Return _office IsNot Nothing AndAlso _office.IsOn() AndAlso _cboScope.SelectedIndex = 1
+        End Get
+    End Property
+
+    ''' <summary>Switches to everyone's printing, when this PC takes part in office billing.</summary>
+    Public Sub ShowEveryone()
+        If _office Is Nothing OrElse Not _office.IsOn() Then Return
+        ShowOfficeControls()
+        _cboScope.SelectedIndex = 1
+    End Sub
+
+    ''' <summary>Called by the program when billing has been received from others, or this PC joined or left the office's billing.</summary>
+    Public Sub OfficeChanged()
+        ShowOfficeControls()
+        If Everyone OrElse _cboScope.SelectedIndex = 1 Then Reload()
+    End Sub
+
+    ''' <summary>The "whose printing" choice is only offered on a PC that takes part in office billing.</summary>
+    Private Sub ShowOfficeControls()
+        Dim isOn As Boolean = _office IsNot Nothing AndAlso _office.IsOn()
+        _lblShow.Visible = isOn
+        _cboScope.Visible = isOn
+        If Not isOn AndAlso _cboScope.SelectedIndex <> 0 Then
+            _updating = True
+            _cboScope.SelectedIndex = 0
+            _updating = False
+        End If
+        _btnOfficeRefresh.Visible = Everyone
+        _lblOffice.Visible = Everyone
+        Text = If(Everyone, "Print Log (everyone in the office) - ", "Print Log - ") & Ui.Title
+    End Sub
+
+    Private Sub LoadOffice()
+        _officeData = If(Everyone, _office.Load(), Nothing)
+    End Sub
+
+    ''' <summary>This person's jobs in the dates given and, when everyone is shown, the others' too; newest first.</summary>
+    Private Function LoadJobs(fromDate As Date?, toDate As Date?) As List(Of JobRecord)
+        Dim rows As List(Of JobRecord) = _store.GetJobs(fromDate, toDate, "")
+        If _officeData Is Nothing Then Return rows
+        For Each r In _officeData.Records
+            If fromDate.HasValue AndAlso r.PrintedAt < fromDate.Value.Date Then Continue For
+            If toDate.HasValue AndAlso r.PrintedAt >= toDate.Value.Date.AddDays(1) Then Continue For
+            rows.Add(r)
+        Next
+        Return rows.OrderByDescending(Function(r) r.PrintedAt).ToList()
+    End Function
+
+    ''' <summary>Client names: this person's own, and for billing numbers they have not named, the names others entered.</summary>
+    Private Function LoadNames() As Dictionary(Of String, String)
+        Dim names As Dictionary(Of String, String) = _store.GetClientNames()
+        If _officeData Is Nothing Then Return names
+        For Each pair In _officeData.Names
+            If Not names.ContainsKey(pair.Key) Then names(pair.Key) = pair.Value
+        Next
+        Return names
+    End Function
+
+    Private Function LoadMonths() As List(Of Date)
+        Dim months As List(Of Date) = _store.GetMonths()
+        If _officeData Is Nothing Then Return months
+        For Each r In _officeData.Records
+            Dim first As New Date(r.PrintedAt.Year, r.PrintedAt.Month, 1)
+            If Not months.Contains(first) Then months.Add(first)
+        Next
+        Return months
+    End Function
+
+    ''' <summary>Under the filters: how many people are included, how fresh that is, and who has not been heard from lately.</summary>
+    Private Sub ShowOfficeStatus()
+        If Not Everyone OrElse _officeData Is Nothing Then Return
+        Dim people As List(Of OfficePerson) = _officeData.People
+        Dim text As String = "Your printing and " & If(people.Count = 0, "nobody else's yet", If(people.Count = 1, "1 other person's", people.Count.ToString() & " other people's")) & ". " & _office.Status()
+        Dim quiet As List(Of String) = people.Where(Function(p) p.LastSent <> DateTime.MinValue AndAlso (DateTime.Now - p.LastSent).TotalDays >= 3).
+            Select(Function(p) p.User & " (" & p.Computer & ", " & PrintHealth.Ago(p.LastSent, DateTime.Now) & ")").ToList()
+        If quiet.Count > 0 Then text &= " Nothing new lately from: " & String.Join("; ", quiet.Take(6)) & If(quiet.Count > 6, "; and others", "") & "."
+        text &= " Other people's jobs can be looked at here but only changed on their own PC."
+        _lblOffice.Text = text
     End Sub
 
     ''' <summary>
@@ -610,7 +748,8 @@ Public Class LogForm
 
     Private Sub UpdateButtons()
         ' Edit and Delete work on the job list, which is out of sight on the Monthly report tab.
-        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing AndAlso _tabs.SelectedIndex <> ReportTabIndex
+        ' A job with no record number came from another person's PC: it can be looked at here, not changed.
+        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing AndAlso SelectedRecord().Id <> 0 AndAlso _tabs.SelectedIndex <> ReportTabIndex
         _btnEdit.Enabled = hasJob
         _btnDelete.Enabled = hasJob
         _btnClientName.Enabled = _selectedBilling IsNot Nothing
@@ -647,7 +786,7 @@ Public Class LogForm
     Private Sub RefreshMonths()
         Dim months As List(Of Date)
         Try
-            months = _store.GetMonths()
+            months = LoadMonths()
         Catch
             months = New List(Of Date)()
         End Try
@@ -677,7 +816,7 @@ Public Class LogForm
         Dim item As MonthItem = TryCast(_cboMonth.SelectedItem, MonthItem)
         If item Is Nothing Then Return
         Try
-            _reportRows = _store.GetJobs(item.Month, item.Month.AddMonths(1).AddDays(-1), "")
+            _reportRows = LoadJobs(item.Month, item.Month.AddMonths(1).AddDays(-1))
         Catch ex As Exception
             Ui.Warn(Me, "The print log could not be read: " & ex.Message)
             Return
@@ -764,7 +903,7 @@ Public Class LogForm
 
     Private Sub EditSelected()
         Dim r As JobRecord = SelectedRecord()
-        If r Is Nothing Then Return
+        If r Is Nothing OrElse r.Id = 0 Then Return
         Using f As New EditRecordForm(r, _getSettings())
             If f.ShowDialog(Me) <> DialogResult.OK Then Return
         End Using
@@ -778,7 +917,7 @@ Public Class LogForm
 
     Private Sub DeleteSelected()
         Dim r As JobRecord = SelectedRecord()
-        If r Is Nothing Then Return
+        If r Is Nothing OrElse r.Id = 0 Then Return
         If Not Ui.Confirm(Me, "Delete this record from the log?" & Environment.NewLine & Environment.NewLine &
                           r.PrintedAt.ToString("g") & "   " & r.BillingNumber & "   " & r.Pages.ToString() & " " & r.ColorText & " pages   " & Ui.Money(r.Total) &
                           Environment.NewLine & Environment.NewLine & "This cannot be undone.") Then Return
@@ -796,7 +935,7 @@ Public Class LogForm
     Private Sub Export()
         Dim allRows As List(Of JobRecord)
         Try
-            allRows = _store.GetJobs(Nothing, Nothing, "")
+            allRows = LoadJobs(Nothing, Nothing)
         Catch ex As Exception
             Ui.Warn(Me, "The print log could not be read: " & ex.Message)
             Return

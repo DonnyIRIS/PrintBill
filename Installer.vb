@@ -341,6 +341,7 @@ Public NotInheritable Class Installer
 
         Directory.CreateDirectory(AppPaths.DataDir)
         Dim settings As AppSettings
+        Dim officeNote As String = ""
         Using store As New Store(AppPaths.DatabasePath)
             settings = SettingsIo.Load(store)
             options.ApplyTo(settings)
@@ -353,7 +354,24 @@ Public NotInheritable Class Installer
                 log.Add("NOTE: The settings were saved for " & Environment.UserName & ". The PC's shared copy (" & SettingsIo.PcSettingsPath &
                         ") belongs to another Windows user and was left as it is.")
             End If
+            If options.Office IsNot Nothing Then
+                ' The key is tried before it is kept, so a mistyped or expired one is found out here and not days later.
+                Try
+                    Dim files As New GitHubFiles(options.Office, "PrintBill/" & Updater.CurrentVersion.ToString(3))
+                    files.List("")
+                    Dim forEveryone As Boolean = OfficeKeyStore.Save(store, options.Office)
+                    officeNote = "joined, repository " & options.Office.Repo & If(forEveryone, "", " (for " & Environment.UserName & " only: the PC's shared settings belong to another Windows user)")
+                Catch ex As OfficeStorageException
+                    officeNote = Nothing
+                    log.Add("WARNING: The office key was not saved. " & ex.Message)
+                End Try
+            End If
+            If officeNote = "" Then
+                Dim current As OfficeKey = OfficeKeyStore.Load(store)
+                officeNote = If(current Is Nothing, "not joined", "joined, repository " & current.Repo)
+            End If
         End Using
+        If officeNote IsNot Nothing Then log.Add("Office billing: " & officeNote)
         SetDeclined(False)
         log.Add("Real printer: " & If(settings.IsConfigured, settings.TargetDescription, "(not chosen yet - PrintBill asks when it starts)"))
         log.Add("Price per page: Black & White " & settings.PriceBw.ToString("0.00##", Globalization.CultureInfo.InvariantCulture) &

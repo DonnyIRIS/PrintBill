@@ -53,6 +53,21 @@ Public Class TrayContext
     Private ReadOnly _clearTried As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
     Private ReadOnly _nudged As New Dictionary(Of String, DateTime)(StringComparer.OrdinalIgnoreCase)
     Private Const WatchEveryMs As Integer = 20000
+
+    ' Office billing: everyone's print log, through the office's private repository
+    Private ReadOnly _officeTimer As New Timer()
+    ''' <summary>This PC's office key; Nothing when it does not take part.</summary>
+    Private _officeKey As OfficeKey
+    ''' <summary>True while a background thread is sending and receiving.</summary>
+    Private _officeBusy As Boolean
+    Private _officeLast As OfficeSyncResult
+    ''' <summary>What to call when the round that is running (or about to) has finished.</summary>
+    Private ReadOnly _officeAfter As New List(Of Action)()
+    ''' <summary>The access problem the person was last told about, so the same one is not announced every 15 minutes.</summary>
+    Private _officeTold As String = ""
+    Private _officeForm As OfficeForm
+    Private Const OfficeFirstMs As Integer = 60 * 1000
+    Private Const OfficeEveryMs As Integer = 15 * 60 * 1000
     ''' <summary>The shared settings file's write time when this copy last read it.</summary>
     Private _pcSettingsSeen As DateTime
 
@@ -94,6 +109,7 @@ Public Class TrayContext
                                                          ShowLog()
                                                          If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.ShowMonthlyReport()
                                                      End Sub)
+        menu.Items.Add("&Office Billing…", Nothing, Sub() ShowOffice())
         menu.Items.Add("&Settings…", Nothing, Sub() ShowSettings())
         menu.Items.Add("&Check Printing…", Nothing, Sub() ShowHealth())
         menu.Items.Add("&Update Now", Nothing, Sub() UpdateNow())
@@ -135,6 +151,26 @@ Public Class TrayContext
         _watchTimer.Interval = WatchEveryMs
         AddHandler _watchTimer.Tick, Sub() OnWatchTimer()
         _watchTimer.Start()
+
+        Try
+            _officeKey = OfficeKeyStore.Load(_store)
+        Catch
+            _officeKey = Nothing
+        End Try
+        If _officeKey IsNot Nothing Then ActivityLog.Add("Office billing is on (repository " & _officeKey.Repo & ").")
+        _officeTimer.Interval = OfficeFirstMs
+        AddHandler _officeTimer.Tick, Sub()
+                                          _officeTimer.Interval = OfficeEveryMs
+                                          ' Another person on this PC may have joined or left since this copy started.
+                                          If Not _officeBusy Then
+                                              Try
+                                                  _officeKey = OfficeKeyStore.Load(_store)
+                                              Catch
+                                              End Try
+                                          End If
+                                          RunOffice(Nothing)
+                                      End Sub
+        _officeTimer.Start()
 
         ' If the port was busy, keep trying quietly until it frees up.
         _retryTimer.Interval = 10000
@@ -594,9 +630,172 @@ Public Class TrayContext
 
     ' --------------------------------------------------------------- windows
 
+    ' -------------------------------------------------------- office billing
+
+    Private Shared ReadOnly Property Agent As String
+        Get
+            Return "PrintBill/" & Updater.CurrentVersion.ToString(3)
+        End Get
+    End Property
+
+    ''' <summary>
+    ''' One round of sending this person's billing and receiving everyone else's, off the UI thread.
+    ''' after, when given, is called on the UI thread once a round has finished (also when there is nothing to do).
+    ''' </summary>
+    Private Sub RunOffice(after As Action)
+        If after IsNot Nothing Then _officeAfter.Add(after)
+        If _exiting OrElse _officeBusy Then Return
+        Dim key As OfficeKey = _officeKey
+        If key Is Nothing Then
+            OfficeFinished()
+            Return
+        End If
+        Dim rows As List(Of JobRecord)
+        Dim names As Dictionary(Of String, String)
+        Try
+            rows = _store.GetJobs(Nothing, Nothing, "")
+            names = _store.GetClientNames()
+        Catch ex As Exception
+            _officeLast = New OfficeSyncResult() With {.At = DateTime.Now, .Problem = "This PC's print log could not be read (" & ex.Message & ")."}
+            OfficeFinished()
+            Return
+        End Try
+        _officeBusy = True
+        Threading.ThreadPool.QueueUserWorkItem(
+            Sub(state As Object)
+                Dim result As OfficeSyncResult
+                Try
+                    Dim sync As New OfficeSync(New GitHubFiles(key, Agent), key, AppPaths.DataDir)
+                    result = sync.Run(rows, names, Environment.MachineName, Environment.UserName, Updater.CurrentVersion.ToString(3), DateTime.UtcNow)
+                Catch ex As Exception
+                    result = New OfficeSyncResult() With {.At = DateTime.Now, .Problem = ex.Message}
+                End Try
+                Post(Sub() OnOfficeDone(result))
+            End Sub)
+    End Sub
+
+    Private Sub OnOfficeDone(result As OfficeSyncResult)
+        _officeBusy = False
+        _officeLast = result
+        If result.Ok Then
+            _officeTold = ""
+            If result.Uploaded > 0 OrElse result.Downloaded > 0 OrElse result.Unreadable > 0 Then
+                ActivityLog.Add("Office billing: sent " & PrintHealth.CountOf(result.Uploaded, "file") & ", received " & PrintHealth.CountOf(result.Downloaded, "file") &
+                                If(result.Unreadable > 0, ", " & PrintHealth.CountOf(result.Unreadable, "file") & " could not be read with this PC's office key", "") & ".")
+            End If
+        Else
+            ActivityLog.Add("Office billing could not be updated: " & result.Problem)
+            ' Something only a person can put right (an expired token): say so once, not every 15 minutes.
+            If result.AccessProblem AndAlso _officeTold <> result.Problem Then
+                _officeTold = result.Problem
+                Balloon("Office billing has stopped working on this PC. " & result.Problem, ToolTipIcon.Warning)
+            End If
+        End If
+        ' What the Print Log shows under "Everyone in the office" may have changed.
+        If result.Downloaded > 0 AndAlso _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.OfficeChanged()
+        OfficeFinished()
+    End Sub
+
+    Private Sub OfficeFinished()
+        Dim waiting As List(Of Action) = _officeAfter.ToList()
+        _officeAfter.Clear()
+        For Each action In waiting
+            Try
+                action()
+            Catch
+            End Try
+        Next
+    End Sub
+
+    ''' <summary>One or two sentences on how up to date everyone's billing is on this PC.</summary>
+    Private Function OfficeStatus() As String
+        If _officeKey Is Nothing Then Return ""
+        If _officeBusy AndAlso _officeLast Is Nothing Then Return "Sending and receiving for the first time…"
+        If _officeLast Is Nothing Then Return "Not updated yet since PrintBill started; the first update comes a minute after starting."
+        If Not _officeLast.Ok Then Return "Could not update at " & _officeLast.At.ToString("h:mm tt") & ": " & _officeLast.Problem & " What was received before is still shown."
+        Return "Last updated " & PrintHealth.Ago(_officeLast.At, DateTime.Now) & " (" & _officeLast.At.ToString("h:mm tt") & "). Updates run every 15 minutes." &
+               If(_officeLast.Unreadable > 0, " " & PrintHealth.CountOf(_officeLast.Unreadable, "file") & " in the repository could not be read with this PC's office key: another PC is using a different key.", "")
+    End Function
+
+    ''' <summary>
+    ''' Tries an office key against GitHub, reading and writing, and when that works saves it for this PC and
+    ''' starts using it. Runs on the UI thread; GitHub answers within a few seconds or the attempt gives up.
+    ''' </summary>
+    Private Function ApplyOfficeKey(key As OfficeKey) As OfficeApplyResult
+        Try
+            Dim files As New GitHubFiles(key, Agent)
+            ' A small sealed note in a folder of its own proves both reading and writing before anything is saved.
+            Dim origin As String = OfficeFiles.OriginName(key.Code, Environment.MachineName, Environment.UserName)
+            Dim existing As RemoteEntry = files.List("joined").FirstOrDefault(Function(e) e.Name = origin & OfficeFiles.Extension)
+            files.Write("joined/" & origin & OfficeFiles.Extension, OfficeFiles.Seal(Text.Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("o")), key.Code), If(existing Is Nothing, "", existing.Sha))
+        Catch ex As OfficeStorageException
+            Return New OfficeApplyResult() With {.Ok = False, .Message = ex.Message & Environment.NewLine & Environment.NewLine & "Nothing was changed on this PC."}
+        Catch ex As Exception
+            Return New OfficeApplyResult() With {.Ok = False, .Message = "GitHub could not be reached (" & ex.Message & "). Nothing was changed on this PC."}
+        End Try
+        Dim forEveryone As Boolean
+        Try
+            forEveryone = OfficeKeyStore.Save(_store, key)
+        Catch ex As Exception
+            Return New OfficeApplyResult() With {.Ok = False, .Message = "The office key could not be saved on this PC: " & ex.Message}
+        End Try
+        _officeKey = key
+        _officeLast = Nothing
+        _officeTold = ""
+        ActivityLog.Add("Office billing switched on (repository " & key.Repo & ")" & If(forEveryone, "", ", for " & Environment.UserName & " only") & ".")
+        RunOffice(Nothing)
+        Return New OfficeApplyResult() With {.Ok = True, .Message = If(forEveryone, "",
+            "The key was saved for you (" & Environment.UserName & ") only, because this PC's shared settings belong to another Windows user. " &
+            "Other people who sign in to this PC need to join too, or press Create Billing Printer… in Settings once (administrator) and join again.")}
+    End Function
+
+    Private Function LeaveOffice() As String
+        Dim removed As Boolean
+        Try
+            removed = OfficeKeyStore.Clear(_store)
+        Catch ex As Exception
+            Return "This PC could not be taken out: " & ex.Message
+        End Try
+        _officeKey = Nothing
+        _officeLast = Nothing
+        Try
+            Dim folder As String = OfficeSync.OfficeDir(AppPaths.DataDir)
+            If Directory.Exists(folder) Then Directory.Delete(folder, True)
+        Catch
+        End Try
+        ActivityLog.Add("Office billing switched off on this PC.")
+        If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.OfficeChanged()
+        If removed Then Return "This PC no longer takes part in the office's billing."
+        Return "You no longer take part in the office's billing. The key for the other people who use this PC could not be removed (it belongs to another Windows user), so their PrintBill still takes part."
+    End Function
+
+    Private Sub ShowOffice()
+        If _exiting Then Return
+        If _officeForm Is Nothing OrElse _officeForm.IsDisposed Then
+            _officeForm = New OfficeForm(New OfficeAdmin() With {
+                .Key = Function() _officeKey,
+                .Status = AddressOf OfficeStatus,
+                .Load = Function() OfficeSync.LoadReceived(AppPaths.DataDir),
+                .Apply = AddressOf ApplyOfficeKey,
+                .Leave = AddressOf LeaveOffice,
+                .Refresh = AddressOf RunOffice})
+            _officeForm.Show()
+        Else
+            _officeForm.ShowState()
+        End If
+        _officeForm.TopMost = True
+        _officeForm.TopMost = False
+        _officeForm.Activate()
+    End Sub
+
     Private Sub ShowLog()
         If _logForm Is Nothing OrElse _logForm.IsDisposed Then
-            _logForm = New LogForm(_store, Function() _settings, Sub() ShowSettings(), Sub() ExitRequested())
+            _logForm = New LogForm(_store, Function() _settings, Sub() ShowSettings(), Sub() ExitRequested(),
+                                   New OfficeLink() With {
+                                       .IsOn = Function() _officeKey IsNot Nothing,
+                                       .Load = Function() OfficeSync.LoadReceived(AppPaths.DataDir),
+                                       .Status = AddressOf OfficeStatus,
+                                       .Refresh = AddressOf RunOffice})
             _logForm.Show()
         Else
             If _logForm.WindowState = FormWindowState.Minimized Then _logForm.WindowState = FormWindowState.Normal
@@ -869,6 +1068,7 @@ Public Class TrayContext
         If _settingsOpen Then Return False
         If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then Return False
         If _healthForm IsNot Nothing AndAlso Not _healthForm.IsDisposed Then Return False
+        If _officeForm IsNot Nothing AndAlso Not _officeForm.IsDisposed Then Return False
         Return True
     End Function
 
@@ -928,6 +1128,7 @@ Public Class TrayContext
         _retryTimer.Stop()
         _updateTimer.Stop()
         _watchTimer.Stop()
+        _officeTimer.Stop()
         StopListener()
         If _signal IsNot Nothing Then
             ' Stop answering later launches, so a restart does not talk to this closing copy.
@@ -955,6 +1156,7 @@ Public Class TrayContext
 
         If _logForm IsNot Nothing AndAlso Not _logForm.IsDisposed Then _logForm.Close()
         If _healthForm IsNot Nothing AndAlso Not _healthForm.IsDisposed Then _healthForm.Close()
+        If _officeForm IsNot Nothing AndAlso Not _officeForm.IsDisposed Then _officeForm.Close()
         _tray.Visible = False
         ExitThread()
     End Sub
@@ -964,6 +1166,7 @@ Public Class TrayContext
             StopListener()
             _retryTimer.Dispose()
             _watchTimer.Dispose()
+            _officeTimer.Dispose()
             _updateTimer.Dispose()
             If _signal IsNot Nothing Then _signal.Dispose()
             _tray.Dispose()

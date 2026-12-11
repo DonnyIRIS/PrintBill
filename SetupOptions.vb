@@ -38,6 +38,8 @@ Public Class SetupOptions
     Public Property Repo As String
     Public Property UpdateAuto As Boolean?
     Public Property NoStart As Boolean
+    ''' <summary>/officekey: joins this PC to the office's shared billing.</summary>
+    Public Property Office As OfficeKey
     ''' <summary>/clearstuck: minutes after which a stuck job is removed; 0 = never.</summary>
     Public Property StuckClearMinutes As Integer?
     ''' <summary>What is wrong with the command line, in plain words. Empty = fine.</summary>
@@ -91,6 +93,9 @@ Public Class SetupOptions
                     Else
                         o.Errors.Add("/clearstuck must be a number of minutes from 0 (never) to " & AppSettings.MaxStuckClearMinutes.ToString(CultureInfo.InvariantCulture))
                     End If
+                Case "officekey"
+                    o.Office = OfficeKey.Parse(value)
+                    If o.Office Is Nothing Then o.Errors.Add("/officekey is not an office key, or part of it is missing (it starts with PBOFFICE1- and is one long line)")
                 Case "token"
                     o.Token = value
                 Case "repo"

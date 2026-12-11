@@ -57,6 +57,7 @@ It fetches the setup script from this repository, which downloads the newest rel
 If you would rather keep the script on a USB stick or a share, save `Install-PrintBill.ps1` and run it with the same values: `.\Install-PrintBill.ps1 -PrinterIp 192.168.1.50 ...`
 
 - `-Token` is only for a private repository (see Updates).
+- `-OfficeKey` joins the PC to the office's shared billing (see Office billing).
 - The price per page starts at $0.10 for Black & White and $0.25 for Color. Add `-BwPrice 0.15 -ColorPrice 0.40` (your own figures) to set different prices, or change them later in Settings.
 - `-DriverFrom` creates the **Billing Printer** entry with the same driver as the named printer. Windows asks for an administrator once for this. Leave it out when the PC already has a Billing Printer, or to skip that step.
 - A PC that already has an older PrintBill is simply brought up to date: the running copy is stopped and replaced, and its print log and settings are kept.
@@ -70,7 +71,7 @@ The script is a wrapper around the program's own unattended setup, which can be 
 PrintBill.exe /install /printer:192.168.1.50 /bw:0.10 /color:0.25 "/driver:Name of the real printer"
 ```
 
-Options: `/realprinter:Name` (the simplest: reach this installed printer and create the Billing Printer from it), `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.25`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
+Options: `/realprinter:Name` (the simplest: reach this installed printer and create the Billing Printer from it), `/printer:address[:port]`, `/windowsprinter:Name`, `/bw:0.10`, `/color:0.25`, `/driver:Name`, `/queue:Name`, `/port:9101`, `/token:...`, `/repo:owner/name`, `/updates:on|off`, `/clearstuck:minutes`, `/officekey:...` (join office billing), `/nostart`. No window is shown. The exit code is 0 when everything worked, 2 for a mistake in the command or a `/driver` printer that does not exist (nothing is changed), 3 when the install failed, 4 when the install worked but the Billing Printer could not be created.
 
 Afterwards, print a test page to **Billing Printer**, then remove or rename the direct printer entry so people cannot print around PrintBill.
 
@@ -146,6 +147,38 @@ The workbook has:
 - The totals sheets you chose.
 - **Export details**, recording the choices made.
 
+## Office billing: everyone's printing in one report
+
+Each person's print log lives on their own PC. **Office billing** lets every PC also see the others', so one person can open the Print Log, choose **Show: Everyone in the office**, and run the monthly report or the Excel export for the whole office.
+
+**How it works.** Every 15 minutes, and when you press **Update now**, each PC sends its own print log to a private GitHub repository that belongs to the office and fetches the others'. Before anything leaves the PC it is encrypted with a code that only the office's PCs have, so GitHub holds files nobody else can read, with names that do not show a person or a PC. Nothing else is needed: no server, no shared folder. The PCs only need the internet.
+
+**What you need, once:**
+
+1. A **private** GitHub repository for the data, separate from the program's repository. Never use a public repository, and never the one the program comes from.
+2. A fine-grained access token that can reach **only that repository**, with **Contents: Read and write** and nothing else. GitHub makes it under Settings > Developer settings > Personal access tokens > Fine-grained tokens. Give it the longest expiry you are comfortable with; when it expires, office billing stops until a new one is entered (PrintBill says so on every PC, and printing and each PC's own log carry on as usual).
+
+**Start it on the first PC.** Right-click the PrintBill icon near the clock > **Office Billing…** > **Start office billing…**. Enter the repository as `owner/name` and paste the token. PrintBill checks that it can write there, turns office billing on for this PC and puts the **office key** on the clipboard. The office key is one long line starting with `PBOFFICE1-`; it holds the repository, the token and the encryption code. **Keep it like a password**: anyone who has it can read and change the office's billing. Store it in a password manager, not in an email.
+
+**Join every other PC.** On each one: **Office Billing…** > **Join with an office key…** and paste the key. Or put it on the setup line when setting up a new PC:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DonnyIRIS/PrintBill/main/Install-PrintBill.ps1))) -OfficeKey "<the office key>"
+```
+
+The key is kept once for the whole PC, protected by Windows, so everybody who signs in to that PC takes part.
+
+**Running the report.** Open the Print Log and choose **Show: Everyone in the office**. The totals, the client list, the monthly report and **Export to Excel** then cover everybody; the **User** column says who printed each job, and the export can be filtered and sorted by user. The line next to **Update now** says how fresh it is and names anyone whose PC has not sent anything for three days or more (usually a PC that has been switched off).
+
+Things to know:
+
+- Anyone on a PC that has joined can see everyone's printing. There is no separate "manager" key.
+- Other people's jobs can be looked at but not edited or deleted here. A correction is made on the PC of the person who printed it and reaches the others at the next update.
+- A PC sends when PrintBill is running and the internet is up. A job printed just now can take up to 15 minutes to show on other PCs; **Update now** does it straight away.
+- Client names are shared too: a billing number named on one PC shows that name on the others, unless they have named it themselves.
+- **Leave…** in the Office Billing window takes a PC out again. What it already sent stays in the repository until that person's files are deleted there.
+- If the key gets into the wrong hands: delete the token on GitHub (that stops all access at once), make a new one, **Start office billing…** again on one PC and join the others with the new key. The PCs send their logs again by themselves, so the repository can also be emptied at any time.
+
 ## Stopping PrintBill
 
 PrintBill is a program that runs in the background for the signed-in user (it is not a Windows service). To stop it:
@@ -210,9 +243,11 @@ If any check fails, nothing changes and Settings shows the reason next to **Chec
 | Database (standard SQLite file) | `%LOCALAPPDATA%\PrintBill\PrintBill.db` |
 | Jobs waiting for a billing number | `%LOCALAPPDATA%\PrintBill\hold` |
 | Installed program | `%LOCALAPPDATA%\Programs\PrintBill` |
+| Office key, protected by Windows (only with office billing) | `C:\ProgramData\PrintBill\office-key.dat` |
+| Other people's print logs as last received (only with office billing) | `%LOCALAPPDATA%\PrintBill\office` |
 | Desktop icon | `PrintBill Log` on the user's desktop (also **Add desktop icon** in Settings) |
 
-Each Windows user on each PC has their own database, and client names are part of it, so a name entered on one PC is not known on another. Use **Export to Excel** to combine PCs.
+Each Windows user on each PC has their own database, and client names are part of it. To see everyone's printing together, turn on **Office billing** (above); without it, a name entered on one PC is not known on another.
 
 ## When a job does not print
 
@@ -248,8 +283,8 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 - Root: the Visual Studio solution and all program source files.
 - `.github/workflows/release.yml`: tests, builds, checks on Windows and publishes a release on every push to `main`.
 - `Install-PrintBill.ps1`: sets a PC up in one command.
-- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, a job printed to the Billing Printer reaching PrintBill, a second Windows user getting PrintBill at sign-in, a stuck job being noticed and removed, and the self-update swap on a running copy.
-- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export, the update rules, the PC's shared settings, stuck-job detection and the printer status question (run on .NET 8, not part of the solution).
+- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, a job printed to the Billing Printer reaching PrintBill, a second Windows user getting PrintBill at sign-in, a stuck job being noticed and removed, office billing through GitHub itself (on a branch made and removed by the check), and the self-update swap on a running copy.
+- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export, the update rules, the PC's shared settings, stuck-job detection, the printer status question and office billing (encryption, what is sent and received, GitHub's answers) (run on .NET 8, not part of the solution).
 - `tests/samples`: small print jobs in several printer languages, used by the tests.
 - `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.
 

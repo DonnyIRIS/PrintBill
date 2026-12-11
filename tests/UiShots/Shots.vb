@@ -121,7 +121,7 @@ Public Module Shots
                 Case "health", "health-bad", "health-printer"
                     ' The Check Printing window with made-up findings: all well, the office's stuck jobs, a printer out of paper.
                     Dim made As New HealthFacts() With {
-                        .Version = "1.7.16", .UserName = "Lisa Coulson", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
+                        .Version = "1.7.16", .UserName = "Dana Reyes", .Computer = "FRONTDESK", .CheckedAt = New DateTime(2026, 12, 8, 16, 0, 0),
                         .ListenerRunning = True, .ListenPort = 9101, .Configured = True, .TargetDescription = "192.168.1.50:9100",
                         .BillingName = "Billing Printer", .ForEveryone = True, .LastJobReceived = New DateTime(2026, 12, 8, 15, 41, 0),
                         .Billing = New QueueState() With {.Name = "Billing Printer", .Exists = True, .Driver = "HP Universal Printing PCL 6", .Port = "PrintBill_9101", .SpoolsWholeJobFirst = True},
@@ -132,8 +132,8 @@ Public Module Shots
                         made.ListenerRunning = False
                         made.ListenerProblem = "Port 9101 on this PC is already in use by another program."
                         made.ForEveryone = False
-                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 20, .Status = PrintHealth.JobPrinting Or PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Lisa Coulson", .Submitted = New DateTime(2026, 12, 8, 15, 53, 0)})
-                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 22, .Status = PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Lisa Coulson", .Submitted = New DateTime(2026, 12, 8, 15, 54, 0)})
+                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 20, .Status = PrintHealth.JobPrinting Or PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Dana Reyes", .Submitted = New DateTime(2026, 12, 8, 15, 53, 0)})
+                        made.Billing.Jobs.Add(New QueueJob() With {.JobId = 22, .Status = PrintHealth.JobError, .Document = "12.8.2026 Living Revocable Trust.pdf", .Owner = "Dana Reyes", .Submitted = New DateTime(2026, 12, 8, 15, 54, 0)})
                         made.Printer = New PrinterAnswer() With {.Host = "192.168.1.50", .Port = 9100, .Reachable = False, .ConnectProblem = "It did not answer within 4 seconds."}
                     ElseIf what = "health-printer" Then
                         made.Printer.Problems.Add("out of paper")
@@ -163,6 +163,96 @@ Public Module Shots
                         reportLines = "FAILED " & ex.GetType().Name & ": " & ex.Message
                     End Try
                     File.WriteAllText(args(2), reportLines)
+                Case "office-off", "office-on", "office-problem"
+                    ' The Office Billing window: not joined, joined and working, joined with an expired token.
+                    Dim sampleKey As OfficeKey = OfficeKey.Create("DonnyIRIS/PrintBill-office-data", "github_pat_EXAMPLE")
+                    Dim others As New OfficeData()
+                    others.People.Add(New OfficePerson() With {.User = "Dana Reyes", .Computer = "FRONTDESK", .Jobs = 212, .LastSent = DateTime.Now.AddMinutes(-9)})
+                    others.People.Add(New OfficePerson() With {.User = "Tom", .Computer = "BACKOFFICE", .Jobs = 87, .LastSent = DateTime.Now.AddHours(-3)})
+                    others.People.Add(New OfficePerson() With {.User = "Reception", .Computer = "RECEPTION-PC", .Jobs = 14, .LastSent = DateTime.Now.AddDays(-6)})
+                    Dim joined As Boolean = what <> "office-off"
+                    Application.Run(New OfficeForm(New OfficeAdmin() With {
+                        .Key = Function() If(joined, sampleKey, Nothing),
+                        .Status = Function() If(what = "office-problem",
+                                                "Could not update at 9:42 AM: GitHub did not accept the office's access token. It has probably expired or been removed. Make a new token for the repository DonnyIRIS/PrintBill-office-data and enter a new office key on each PC. What was received before is still shown.",
+                                                "Last updated 4 minutes ago (9:42 AM). Updates run every 15 minutes."),
+                        .Load = Function() others,
+                        .Apply = Function(k As OfficeKey) New OfficeApplyResult() With {.Ok = True},
+                        .Leave = Function() "This PC no longer takes part in the office's billing.",
+                        .Refresh = Sub(done As Action) done()}))
+                Case "log-everyone"
+                    ' The Print Log showing everyone: the seeded log is this person's, and two other people's jobs are added.
+                    Dim received As New OfficeData()
+                    Dim mine As List(Of JobRecord) = s.GetJobs(Nothing, Nothing, "")
+                    Dim turn As Integer = 0
+                    For Each r In mine.Take(40)
+                        turn += 1
+                        received.Records.Add(New JobRecord() With {.Id = 0, .PrintedAt = r.PrintedAt.AddMinutes(37), .UserName = If(turn Mod 2 = 0, "Dana Reyes", "Tom"),
+                            .Computer = If(turn Mod 2 = 0, "FRONTDESK", "BACKOFFICE"), .Printer = r.Printer, .Document = "Other " & r.Document, .BillingNumber = r.BillingNumber,
+                            .Pages = r.Pages + 2, .IsColor = r.IsColor, .PricePerPage = r.PricePerPage, .Total = Pricing.Total(r.Pages + 2, r.PricePerPage)})
+                    Next
+                    received.People.Add(New OfficePerson() With {.User = "Dana Reyes", .Computer = "FRONTDESK", .Jobs = 20, .LastSent = DateTime.Now.AddMinutes(-9)})
+                    received.People.Add(New OfficePerson() With {.User = "Tom", .Computer = "BACKOFFICE", .Jobs = 20, .LastSent = DateTime.Now.AddDays(-5)})
+                    Dim everyoneLog As New LogForm(s, Function() settings, Sub() Return, Sub() Return, New OfficeLink() With {
+                        .IsOn = Function() True, .Load = Function() received,
+                        .Status = Function() "Last updated 4 minutes ago (9:42 AM). Updates run every 15 minutes.",
+                        .Refresh = Sub(done As Action) done()})
+                    everyoneLog.ShowEveryone()
+                    Application.Run(everyoneLog)
+                Case "officekey"
+                    ' Writes an office key for a repository, branch and token to a file: officekey <db, unused> <output file> <repo> <branch> <token>
+                    File.WriteAllText(args(2), OfficeKey.Create(args(3), args(5), args(4)).ToText())
+                Case "officesync"
+                    ' One round of office billing for a made-up person with their own data folder, against GitHub itself:
+                    ' officesync <db, unused> <output file> <data folder> <key file> <computer> <user> <document to print, or -> <amount>
+                    Dim outLines As New List(Of String)()
+                    Try
+                        Directory.CreateDirectory(args(3))
+                        Dim officeKey As OfficeKey = OfficeKey.Parse(File.ReadAllText(args(4)))
+                        If officeKey Is Nothing Then Throw New InvalidOperationException("the key file does not hold an office key")
+                        Using own As New Store(Path.Combine(args(3), "PrintBill.db"))
+                            If args(7) <> "-" Then
+                                own.AddJob(New JobRecord() With {.PrintedAt = DateTime.Now, .UserName = args(6), .Computer = args(5), .Printer = "Office Test Printer", .Document = args(7),
+                                                                 .BillingNumber = "1001", .Pages = 4, .IsColor = False, .PricePerPage = 0.1D,
+                                                                 .Total = Decimal.Parse(args(8), Globalization.CultureInfo.InvariantCulture)})
+                            End If
+                            Dim sync As New OfficeSync(New GitHubFiles(officeKey, "PrintBill-check/" & Updater.CurrentVersion.ToString(3)), officeKey, args(3))
+                            Dim round As OfficeSyncResult = sync.Run(own.GetJobs(Nothing, Nothing, ""), own.GetClientNames(), args(5), args(6), Updater.CurrentVersion.ToString(3), DateTime.UtcNow)
+                            outLines.Add(If(round.Ok, "OK", "PROBLEM " & round.Problem) & " uploaded=" & round.Uploaded.ToString() & " downloaded=" & round.Downloaded.ToString() & " unreadable=" & round.Unreadable.ToString())
+                        End Using
+                        Dim got As OfficeData = OfficeSync.LoadReceived(args(3))
+                        outLines.Add("RECEIVED jobs=" & got.Records.Count.ToString() & " people=" & got.People.Count.ToString() & " total=" & got.Records.Sum(Function(x) x.Total).ToString(Globalization.CultureInfo.InvariantCulture))
+                        For Each r In got.Records
+                            outLines.Add("JOB " & r.UserName & "@" & r.Computer & " | " & r.Document & " | " & r.Total.ToString(Globalization.CultureInfo.InvariantCulture))
+                        Next
+                    Catch ex As Exception
+                        outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                    File.WriteAllLines(args(2), outLines)
+                Case "addrecord"
+                    ' Adds a print log record for whoever runs this, with PrintBill running or not: addrecord <db, unused> <output file> <document> <amount>
+                    Try
+                        Directory.CreateDirectory(AppPaths.DataDir)
+                        Using own As New Store(AppPaths.DatabasePath)
+                            own.AddJob(New JobRecord() With {
+                                .PrintedAt = DateTime.Now, .UserName = Environment.UserName, .Computer = Environment.MachineName, .Printer = "Office Test Printer",
+                                .Document = args(3), .BillingNumber = "1001", .Pages = 4, .IsColor = False, .PricePerPage = 0.1D,
+                                .Total = Decimal.Parse(args(4), Globalization.CultureInfo.InvariantCulture)})
+                        End Using
+                        File.WriteAllText(args(2), "OK")
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                Case "officeleave"
+                    ' Takes this PC out of office billing, as Leave does in the Office Billing window: officeleave <db, unused> <output file>
+                    Try
+                        Using own As New Store(AppPaths.DatabasePath)
+                            OfficeKeyStore.Clear(own)
+                            File.WriteAllText(args(2), If(OfficeKeyStore.Load(own) Is Nothing, "LEFT", "STILL JOINED"))
+                        End Using
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "billsent"
                     ' Stands in for "PrintBill billed this job and sent it on": billsent <db, unused> <output file> <printer> <job number> <document>
                     ' Adds a print log record for whoever runs this and notes the Windows job it belongs to. PrintBill must not be running.

@@ -103,6 +103,18 @@ Public NotInheritable Class Store
         Return s
     End Function
 
+    ''' <summary>One stored value by name ("" when there is none). For things kept beside the settings, such as the office key.</summary>
+    Public Function GetValue(key As String) As String
+        For Each row In _db.Query("SELECT value FROM settings WHERE key = ?", key)
+            Return Text(row, "value")
+        Next
+        Return ""
+    End Function
+
+    Public Sub SetValue(key As String, value As String)
+        _db.Exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, If(value, ""))
+    End Sub
+
     Public Sub SaveSettings(s As AppSettings)
         Put("billing_queue", s.BillingQueueName)
         Put("listen_port", s.ListenPort.ToString(CultureInfo.InvariantCulture))
