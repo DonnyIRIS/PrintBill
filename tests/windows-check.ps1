@@ -448,6 +448,11 @@ try {
     if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: making the office key did not finish" }
     Expect ((Test-Path $keyFile) -and ((Get-Content $keyFile -Raw) -like 'PBOFFICE1-*')) "an office key was made for the branch"
 
+    # One file followed through every stage, on this machine and through GitHub and back.
+    $probe = Tool @('officeprobe', $keyFile) 'probe.txt'
+    $probe | ForEach-Object { Write-Host "    probe> $(if ($_.Length -gt 300) { $_.Substring(0, 300) } else { $_ })" }
+    Expect (@($probe | Where-Object { $_ -eq 'REOPEN same' }).Count -eq 1) "a file sent to GitHub comes back byte for byte and opens again"
+
     # Pat prints, then Sam prints: each must end up seeing the other's job.
     $pat = Person 'Pat' 'FRONTDESK' 'Office check Pat.docx' '1.25'
     Expect ($pat[0] -match '^OK uploaded=[1-9]') "Pat's print log was sent ($($pat[0]))"

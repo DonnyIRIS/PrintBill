@@ -229,6 +229,40 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "officeprobe"
+                    ' Follows one file through every stage on this machine, then through GitHub and back, and says where it stops matching:
+                    ' officeprobe <db, unused> <output file> <key file>
+                    Dim probe As New List(Of String)()
+                    Try
+                        Dim probeKey As OfficeKey = OfficeKey.Parse(File.ReadAllText(args(3)))
+                        Dim sample As New List(Of JobRecord) From {New JobRecord() With {.PrintedAt = DateTime.Now, .UserName = "Probe", .Computer = "PROBEPC", .Printer = "P", .Document = "Probe.docx",
+                            .BillingNumber = "1001", .Pages = 3, .IsColor = True, .PricePerPage = 0.25D, .Total = 0.75D}}
+                        Dim built As Dictionary(Of String, OfficeFile) = OfficeFiles.Build(sample, New Dictionary(Of String, String) From {{"1001", "Probe Client"}}, "PROBEPC", "Probe", "0.0.0", DateTime.UtcNow)
+                        probe.Add("BUILT " & String.Join(",", built.Keys))
+                        Dim first As OfficeFile = built.Values.First(Function(f) f.Month <> OfficeFile.NamesMonth)
+                        Dim json As Byte() = OfficeFiles.ToJson(first)
+                        probe.Add("JSON " & json.Length.ToString() & " " & Text.Encoding.UTF8.GetString(json))
+                        Dim back As OfficeFile = OfficeFiles.FromJson(json)
+                        probe.Add("FROMJSON " & If(back Is Nothing, "nothing", "month=" & back.Month & " jobs=" & back.Jobs.Count.ToString()))
+                        Dim sealedBytes As Byte() = OfficeFiles.Seal(json, probeKey.Code)
+                        Dim opened As Byte() = OfficeFiles.Open(sealedBytes, probeKey.Code)
+                        probe.Add("SEAL " & sealedBytes.Length.ToString() & " OPEN " & If(opened Is Nothing, "nothing", If(opened.SequenceEqual(json), "same", "different " & opened.Length.ToString())))
+                        Dim files As New GitHubFiles(probeKey, "PrintBill-check/" & Updater.CurrentVersion.ToString(3))
+                        Dim remote As String = "probe/" & Guid.NewGuid().ToString("N").Substring(0, 20) & OfficeFiles.Extension
+                        Dim sha As String = files.Write(remote, sealedBytes, "")
+                        probe.Add("WRITE sha=" & sha)
+                        Dim listed As RemoteEntry = files.List("probe").FirstOrDefault(Function(e) remote.EndsWith("/" & e.Name))
+                        probe.Add("LIST " & If(listed Is Nothing, "not there", "size=" & listed.Size.ToString() & " sha=" & listed.Sha & " path=" & listed.Path))
+                        Dim fetched As Byte() = files.Read(remote)
+                        probe.Add("READ " & fetched.Length.ToString() & " " & If(fetched.SequenceEqual(sealedBytes), "same", "DIFFERENT"))
+                        probe.Add("READ starts " & BitConverter.ToString(fetched, 0, Math.Min(48, fetched.Length)))
+                        probe.Add("SENT starts " & BitConverter.ToString(sealedBytes, 0, Math.Min(48, sealedBytes.Length)))
+                        Dim reopened As Byte() = OfficeFiles.Open(fetched, probeKey.Code)
+                        probe.Add("REOPEN " & If(reopened Is Nothing, "nothing", If(reopened.SequenceEqual(json), "same", "different")))
+                    Catch ex As Exception
+                        probe.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                    File.WriteAllLines(args(2), probe)
                 Case "addrecord"
                     ' Adds a print log record for whoever runs this, with PrintBill running or not: addrecord <db, unused> <output file> <document> <amount>
                     Try
