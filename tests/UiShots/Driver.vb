@@ -52,6 +52,52 @@ Public Module Driver
     End Sub
 
     ''' <summary>
+    ''' What PrintBill asks Windows every few seconds for as long as it runs (the print queues, the job that is
+    ''' printing, who has the port), asked thousands of times in a row to see whether anything is left behind
+    ''' each time. On a PC that is never switched off, a handle lost per look would add up to thousands a day.
+    ''' leakcheck &lt;db, unused&gt; &lt;output file&gt; &lt;printer name&gt; &lt;rounds&gt;
+    ''' </summary>
+    Public Sub LeakCheck(outPath As String, queueName As String, rounds As Integer)
+        Try
+            Dim me_ As Process = Process.GetCurrentProcess()
+            Dim found As Integer = 0
+            Dim oneRound As Action(Of Integer) =
+                Sub(i As Integer)
+                    Dim queue As QueueState = Spooler.GetQueue(queueName)
+                    If queue.Exists Then found += 1
+                    Spooler.ProbeJob(queueName)
+                    Spooler.GetDetails(queueName)
+                    Spooler.PortTargetOf(queue.Port)
+                    PortOwner.Find(9101)
+                    If i Mod 25 = 0 Then Spooler.ListPrinters(queueName, True)
+                End Sub
+            For i As Integer = 1 To 50
+                oneRound(i)
+            Next
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            GC.Collect()
+            me_.Refresh()
+            Dim handlesBefore As Integer = me_.HandleCount
+            Dim memoryBefore As Long = me_.PrivateMemorySize64
+            Dim clock As Stopwatch = Stopwatch.StartNew()
+            For i As Integer = 1 To rounds
+                oneRound(i)
+            Next
+            clock.Stop()
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            GC.Collect()
+            me_.Refresh()
+            File.WriteAllText(outPath, "LEAK rounds=" & rounds.ToString() & " found=" & found.ToString() & " handles=" & (me_.HandleCount - handlesBefore).ToString() &
+                              " (" & handlesBefore.ToString() & " to " & me_.HandleCount.ToString() & ") memoryKB=" & ((me_.PrivateMemorySize64 - memoryBefore) \ 1024).ToString() &
+                              " seconds=" & CInt(clock.Elapsed.TotalSeconds).ToString())
+        Catch ex As Exception
+            File.WriteAllText(outPath, "FAILED " & ex.GetType().Name & ": " & ex.Message)
+        End Try
+    End Sub
+
+    ''' <summary>
     ''' A picture of one window as it is on screen right now (only that window, not what else is on the screen):
     ''' screen &lt;db, unused&gt; &lt;png file&gt; &lt;window title&gt;
     ''' </summary>

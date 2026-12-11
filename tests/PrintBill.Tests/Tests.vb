@@ -59,6 +59,7 @@ Public Module Tests
         Run("hold queue restart", AddressOf TestHoldQueueRestart)
         Run("listener edge cases", AddressOf TestListenerEdges)
         Run("listener fault", AddressOf TestListenerFault)
+        Run("listener and a silent caller", AddressOf TestListenerSilentCaller)
         Run("windows page count", AddressOf TestWindowsCount)
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
@@ -2250,6 +2251,53 @@ Public Module Tests
                 refused = True
             End Try
             Check(refused, "nothing is listening after Stop")
+        End Using
+    End Sub
+
+    ''' <summary>A caller that opens the port and says nothing must not keep print jobs waiting for long.</summary>
+    Private Sub TestListenerSilentCaller()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold-silent"))
+        Dim arrived As New Concurrent.BlockingCollection(Of HeldJob)()
+        Dim failures As Integer = 0
+        Using listener As New PortListener(0, queue)
+            AddHandler listener.JobReceived, Sub(j) arrived.Add(j)
+            AddHandler listener.ReceiveFailed, Sub(m) Interlocked.Increment(failures)
+            listener.IdleTimeoutMs = 20000
+            listener.FirstByteTimeoutMs = 500
+            listener.Start()
+
+            ' Somebody opens the port and keeps it open without a word; a real job is sent right behind it.
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Using silent As New TcpClient()
+                silent.Connect(IPAddress.Loopback, listener.ActualPort)
+                Dim sender As New Thread(Sub() SendBytes(listener.ActualPort, Ascii("the job behind the silent caller")))
+                sender.IsBackground = True
+                sender.Start()
+                Dim job As HeldJob = Nothing
+                Check(arrived.TryTake(job, 6000), "silent caller: the job behind it arrives while the silent caller still has its connection open")
+                Check(watch.ElapsedMilliseconds < 5000, "silent caller: after about half a second, not the idle time of 20 seconds (" & watch.ElapsedMilliseconds.ToString() & " ms)")
+                If job IsNot Nothing Then
+                    CheckEq(File.ReadAllText(job.DataPath), "the job behind the silent caller", "silent caller: and it is whole")
+                    queue.Remove(job)
+                End If
+            End Using
+            CheckEq(failures, 0, "silent caller: a caller that never sent anything is not reported as a failed job")
+
+            ' A job that begins within the limit and then pauses for longer than it is still received whole:
+            ' once it has begun, only the idle time counts.
+            Using slow As New TcpClient()
+                slow.Connect(IPAddress.Loopback, listener.ActualPort)
+                Thread.Sleep(200)
+                Dim first As Byte() = Ascii("first half, ")
+                slow.GetStream().Write(first, 0, first.Length)
+                Thread.Sleep(1200)
+                Dim second As Byte() = Ascii("second half")
+                slow.GetStream().Write(second, 0, second.Length)
+            End Using
+            Dim slowJob As HeldJob = Nothing
+            Check(arrived.TryTake(slowJob, 6000), "silent caller: a job that pauses after it has begun still arrives")
+            If slowJob IsNot Nothing Then CheckEq(File.ReadAllText(slowJob.DataPath), "first half, second half", "silent caller: and it is whole")
+            CheckEq(failures, 0, "silent caller: nothing was reported as failed")
         End Using
     End Sub
 

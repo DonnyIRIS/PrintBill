@@ -1072,6 +1072,12 @@ Expect (@($soak | Where-Object { $_ -match '^(PROBLEM|FAILED)' }).Count -eq 0) "
 Expect ($soak[1] -match '^GROWTH handles=(-?\d+) .* threads=(-?\d+) .* memoryMB=(-?\d+) ') "what the program held on to was measured"
 Later ([int]$Matches[1] -le 60 -and [int]$Matches[2] -le 6 -and [int]$Matches[3] -le 80) "and it did not grow with the number of jobs (handles +$($Matches[1]), threads +$($Matches[2]), memory +$($Matches[3]) MB)"
 
+# What PrintBill asks Windows every few seconds for as long as it runs, asked 3,000 times in a row.
+$leak = (Drive @('leakcheck', 'Billing Printer', '3000') 900)[0]
+Write-Host "    $leak"
+Expect ($leak -match '^LEAK rounds=3000 found=(\d+) handles=(-?\d+) .* memoryKB=(-?\d+) ') "the print queues, the printing job and the port were looked at 3,000 times"
+Later ([int]$Matches[2] -le 25 -and [int]$Matches[3] -le 30000) "and looking leaves nothing behind (handles +$($Matches[2]), memory +$([int]([int]$Matches[3] / 1024)) MB), so a PC that is never switched off does not fill up"
+
 # ---------------------------------------------------------------- 11. an unattended update, start to finish
 if ($OldExe -and $madePrinter) {
     Step "11. A PC on an older version updates itself to release $releaseVersion with nobody touching it, and takes print jobs afterwards"

@@ -197,7 +197,7 @@ PrintBill keeps itself up to date from the GitHub repository.
 **How a change reaches every PC**
 
 1. A change is pushed to the `main` branch of `DonnyIRIS/PrintBill`.
-2. GitHub runs the tests, builds `PrintBill.exe` on Windows, installs and updates it once on that Windows machine as a check, and only then publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about three minutes. If any check fails, nothing is published and the PCs stay as they are.
+2. GitHub runs the tests, builds `PrintBill.exe` on Windows, and uses it there the way an office does before anything is published (workflow `.github/workflows/release.yml`): it is installed, a document is printed to the Billing Printer, the billing prompt is answered on screen, a stand-in printer receives the job and the print log is checked; it is made to fail and has to come back; and a copy that says it is an older version has to update itself with nobody touching it. This takes about half an hour. If any check fails, nothing is published and the PCs stay as they are.
 3. Each installed PrintBill looks at the newest release a minute after it starts and then every 5 minutes. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
 
 **Version numbers**
@@ -223,9 +223,13 @@ The token is stored encrypted for that Windows user and is sent only to `api.git
 - The download address must be a release file of the configured repository on `api.github.com`.
 - The file must have the size and SHA-256 checksum GitHub reports for it.
 - It must be PrintBill, in exactly the version the release names, and newer than the running one. An older or equal version is never installed.
-- It is started once in a test mode and must be able to open this PC's database.
+- It is started once in a test mode, next to the running PrintBill and without disturbing it, and must manage what PrintBill does when it starts: open this PC's print log, read the settings, receive a print job and build its windows.
 
-If any check fails, nothing changes and Settings shows the reason next to **Check for updates now**.
+If any check fails, nothing changes and Settings shows the reason next to **Check for updates now**. A version that fails the test is tried again an hour later, not every 5 minutes.
+
+**After a new version is installed: the safety net**
+
+The version that was replaced does not simply end. It gives up its windows and the port for print jobs, and then waits for the new version to say that it is up (the new version says so 8 seconds after it has started). If that does not come within 90 seconds, because the new version hangs or stops as it starts, the old version closes it, puts itself back, starts again and tells the person at the PC. That version is then left out on this PC; a later one is installed as usual, and **Update Now** tries the left-out one again. All of it is written to `activity-log.txt`. (Versions up to 1.7.35 do not say that they are up; this applies from the version after it.)
 
 **Things to know**
 
@@ -242,6 +246,7 @@ If any check fails, nothing changes and Settings shows the reason next to **Chec
 | --- | --- |
 | Database (standard SQLite file) | `%LOCALAPPDATA%\PrintBill\PrintBill.db` |
 | Jobs waiting for a billing number | `%LOCALAPPDATA%\PrintBill\hold` |
+| Record of what PrintBill did and what went wrong | `%LOCALAPPDATA%\PrintBill\activity-log.txt` |
 | Installed program | `%LOCALAPPDATA%\Programs\PrintBill` |
 | Office key, protected by Windows (only with office billing) | `C:\ProgramData\PrintBill\office-key.dat` |
 | Other people's print logs as last received (only with office billing) | `%LOCALAPPDATA%\PrintBill\office` |
@@ -260,6 +265,15 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 - **Check Printing at any time:** right-click the PrintBill icon and choose **Check Printing…**, or run `PrintBill.exe /check`. It lists what is wrong, what to do about each thing, and what is fine. **Copy report** puts all of it on the clipboard, with PrintBill's recent activity, to paste into an e-mail.
 - **`activity-log.txt`** in the data folder is a running record of jobs received, sent and logged, and of anything that got stuck. It holds document names but nothing of the documents themselves.
 
+## When something goes wrong with PrintBill itself
+
+- **PrintBill stops unexpectedly.** The cause is written to `activity-log.txt` and PrintBill starts itself again within a few seconds. Jobs that were waiting for a billing number are kept and asked about again. If it stops three times within ten minutes it stays stopped, so that a fault that repeats cannot loop; start it from the **PrintBill Log** icon.
+- **A window runs into a problem.** The problem is written to `activity-log.txt` and shown once; PrintBill carries on receiving and printing.
+- **The print log cannot be read (a damaged file).** PrintBill still starts: the damaged file is kept next to the database as `PrintBill.db.damaged-<date and time>`, a new print log is begun, and a notice says so. Nothing is deleted.
+- **PrintBill cannot receive print jobs because the port is in use.** It keeps trying every few seconds and says who has the port: another person signed in to the same PC whose PrintBill started first (it clears when that person signs out), another program (by name), or a program that has already ended (restart PrintBill, then the PC). **Check Printing** shows the same.
+- **The port stops answering while PrintBill runs.** PrintBill notices, opens it again and writes that down.
+- **Something on the PC opens the port and sends nothing.** It is let go after 30 seconds, so print jobs behind it do not wait.
+
 ## Things to know
 
 - **Page counts** come from two places, and the prompt says which was used:
@@ -272,7 +286,7 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 - **If PrintBill is not running**, jobs sent to Billing Printer wait in the Windows print queue and go through once it is started.
 - **Held jobs survive a restart.** If the PC is shut down with a prompt open, the prompt comes back next time.
 - **Jobs stuck in the Billing Printer queue with "Error"** mean nobody's PrintBill is running to receive them. The usual reason is a person other than the one who installed it printing on a PC that was not yet set up for everyone (see *Set up a PC in one command*). The jobs go through by themselves once PrintBill is running for the person signed in.
-- **One PrintBill at a time per PC.** If two people are signed in at once (Switch user), the first one's PrintBill receives every job, and its questions appear on that person's screen. Sign out instead of switching.
+- **One PrintBill at a time per PC.** If two people are signed in at once (Switch user), the first one's PrintBill receives every job, and its questions appear on that person's screen. The second person's PrintBill says so, by name. Sign out instead of switching.
 - **Uninstalling** removes PrintBill for the person who does it, and Windows will not bring it back for them. On a PC set up for everyone it also offers to stop setting it up for other people.
 - **Billing Printer shows Offline:** open its port in Printer properties > Ports > Configure Port and clear **SNMP Status Enabled**.
 - **Printer options missing** (trays, finisher): set them under Printer properties > Device Settings on Billing Printer. It cannot query the printer for them itself.
@@ -283,8 +297,8 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 - Root: the Visual Studio solution and all program source files.
 - `.github/workflows/release.yml`: tests, builds, checks on Windows and publishes a release on every push to `main`.
 - `Install-PrintBill.ps1`: sets a PC up in one command.
-- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, a job printed to the Billing Printer reaching PrintBill, a second Windows user getting PrintBill at sign-in, a stuck job being noticed and removed, office billing through GitHub itself (on a branch made and removed by the check), and the self-update swap on a running copy.
-- `tests/PrintBill.Tests`: automated tests for the database, page counting, hold-and-release, Excel export, the update rules, the PC's shared settings, stuck-job detection, the printer status question and office billing (encryption, what is sent and received, GitHub's answers) (run on .NET 8, not part of the solution).
+- `tests/windows-check.ps1`: run by the workflow on a real Windows machine before a release is published: unattended install, the install script, a job printed to the Billing Printer reaching PrintBill, a second Windows user getting PrintBill at sign-in, a stuck job being noticed and removed, office billing through GitHub itself (on a branch made and removed by the check), the self-update swap on a running copy, and then PrintBill used as a person and a printer use it: documents are printed, the billing prompt is answered on screen (through Windows' UI Automation), a stand-in printer receives them byte for byte and the print log is checked, including a cancelled job, a printer that is off and comes back, several jobs at once and a restart with a prompt open. It also makes PrintBill fail on purpose to see it come back, runs 300 jobs in a row, lets a copy that says it is an older version update itself with nobody touching it, and hands PrintBill an update that hangs or fails as it starts to see the previous version put back. (The faults are made through `TestHooks.vb`, which does nothing unless the environment variable `PRINTBILL_CHECKS` is 1; only the checks set it.)
+- `tests/PrintBill.Tests`: automated tests for the database (also a damaged one), page counting (also 1,200 deliberately damaged print jobs), hold-and-release, the port for print jobs (broken, stalled and silent connections), Excel export, the update rules and the update's safety net, the PC's shared settings, stuck-job detection, the printer status question and office billing (encryption, what is sent and received, GitHub's answers) (run on .NET 8, not part of the solution).
 - `tests/samples`: small print jobs in several printer languages, used by the tests.
-- `tests/UiShots`: shows each window on its own for visual checks, and runs the updater against a stand-in server.
+- `tests/UiShots`: shows each window on its own for visual checks, runs the updater against a stand-in server, and holds what the Windows checks use to act as a printer and as a person at the prompt.
 

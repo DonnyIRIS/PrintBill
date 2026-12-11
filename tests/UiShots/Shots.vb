@@ -249,6 +249,9 @@ Public Module Shots
                 Case "signal"
                     ' Sends a word to the running PrintBill the way a second launch does: signal <db, unused> <output file> <word>
                     File.WriteAllText(args(2), If(InstanceSignal.Send(args(3), 5000), "SENT", "NOBODY LISTENING"))
+                Case "leakcheck"
+                    ' Asks Windows what PrintBill asks every few seconds, many times over: leakcheck <db, unused> <output file> <printer> <rounds>
+                    Driver.LeakCheck(args(2), args(3), Integer.Parse(args(4)))
                 Case "portowner"
                     ' Who holds a port on this PC, as PrintBill would say it: portowner <db, unused> <output file> <port>
                     Try

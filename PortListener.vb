@@ -35,6 +35,13 @@ Public NotInheritable Class PortListener
     ''' <summary>No data for this long means the connection is dead.</summary>
     Public Property IdleTimeoutMs As Integer = 300000
 
+    ''' <summary>
+    ''' A caller that has connected but sends nothing at all is let go after this long. Jobs arrive one at a time,
+    ''' so without it something on this PC that merely opens the port and keeps it open (a scanner, say) would
+    ''' keep every print job waiting for the full idle time. Windows starts sending a job the moment it connects.
+    ''' </summary>
+    Public Property FirstByteTimeoutMs As Integer = 30000
+
     ''' <summary>How often Windows is asked about the job while it is arriving.</summary>
     Public Property ProbeIntervalMs As Integer = 250
 
@@ -173,7 +180,7 @@ Public NotInheritable Class PortListener
         Dim probeClock As Stopwatch = Nothing
         Dim windowsJobId As Integer = 0
 
-        client.ReceiveTimeout = IdleTimeoutMs
+        client.ReceiveTimeout = Math.Max(1, Math.Min(FirstByteTimeoutMs, IdleTimeoutMs))
         Try
             Using ns As NetworkStream = client.GetStream()
                 Using fs As New FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read, 65536)
@@ -184,6 +191,8 @@ Public NotInheritable Class PortListener
                             complete = True
                             Exit Do
                         End If
+                        ' The job has begun: from here on a pause may last as long as the idle time allows.
+                        If total = 0 Then client.ReceiveTimeout = IdleTimeoutMs
                         fs.Write(buffer, 0, n)
                         total += n
                         ' The job is in the Windows queue while it arrives. Windows' page count can
