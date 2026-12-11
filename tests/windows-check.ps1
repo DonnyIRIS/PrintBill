@@ -640,6 +640,9 @@ if ($public) {
         Expect (Select-String -Path $out -SimpleMatch 'CHECK Available' -Quiet) "GitHub answered without a token"
         Expect (Select-String -Path $out -SimpleMatch 'DOWNLOAD ok' -Quiet) "downloaded and verified without a token"
     }
+    # The quick question every PC asks every 5 minutes goes to GitHub's web site, which is not rationed like the API.
+    Expect (Select-String -Path $out -SimpleMatch "WEB $releaseVersion" -Quiet) "GitHub's web site names release $releaseVersion as the newest"
+    Expect (Select-String -Path $out -SimpleMatch 'QUICK UpToDate' -Quiet) "and a PC already on it is told so without the API being asked at all"
     Remove-Item $plain -ErrorAction SilentlyContinue
 }
 

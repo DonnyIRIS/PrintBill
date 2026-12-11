@@ -91,15 +91,30 @@ Public NotInheritable Class Updater
     ''' token is the plain access token ("" for a public repository).
     ''' </summary>
     Public Shared Function Check(repo As String, token As String, Optional apiBase As String = UpdateCheck.GitHubApi) As UpdateCheckResult
-        Return Check(repo, token, CurrentVersion, apiBase)
+        Return Check(repo, token, CurrentVersion, apiBase, If(String.Equals(apiBase, UpdateCheck.GitHubApi, StringComparison.OrdinalIgnoreCase), UpdateCheck.GitHubWeb, ""))
     End Function
 
-    Public Shared Function Check(repo As String, token As String, current As Version, apiBase As String) As UpdateCheckResult
+    ''' <summary>webBase: GitHub's web site, for the quick question that comes first ("" leaves it out).</summary>
+    Public Shared Function Check(repo As String, token As String, current As Version, apiBase As String, Optional webBase As String = "") As UpdateCheckResult
         Dim result As New UpdateCheckResult() With {.State = UpdateState.Failed}
         repo = If(repo, "").Trim()
+        token = If(token, "")
         If Not UpdateCheck.IsValidRepo(repo) Then
             result.Message = "The repository must be written as owner/name, for example " & UpdateCheck.DefaultRepo & "."
             Return result
+        End If
+
+        ' A public repository is first asked the way a browser would be: "which release is the newest?" GitHub's
+        ' web site answers that without the ration its API has (60 questions an hour for a whole office's internet
+        ' address), so every PC can look every few minutes. Only when that names a newer version, or gives no
+        ' usable answer, is the API asked, which is also what says what to download and how to check it.
+        If token.Length = 0 AndAlso Not String.IsNullOrEmpty(webBase) Then
+            Dim seen As Version = NewestOnWeb(webBase, repo)
+            If seen IsNot Nothing AndAlso Not UpdateCheck.IsNewer(seen, current) Then
+                result.State = UpdateState.UpToDate
+                result.Message = "This is the newest version (" & current.ToString(3) & ")."
+                Return result
+            End If
         End If
 
         Dim json As String
@@ -181,6 +196,29 @@ Public NotInheritable Class Updater
             Case Else
                 Return "GitHub answered with an error (" & CInt(response.StatusCode).ToString() & ")."
         End Select
+    End Function
+
+    ''' <summary>
+    ''' The newest release's version as GitHub's web site names it, or Nothing when it gives no usable answer
+    ''' (no connection, a private repository, no release yet). Never throws.
+    ''' </summary>
+    Public Shared Function NewestOnWeb(webBase As String, repo As String) As Version
+        Try
+            ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol Or SecurityProtocolType.Tls12
+            Dim request As HttpWebRequest = DirectCast(WebRequest.Create(UpdateCheck.LatestPageUrl(webBase, repo)), HttpWebRequest)
+            request.Method = "HEAD"
+            request.UserAgent = "PrintBill/" & CurrentVersion.ToString(3)
+            request.Timeout = 15000
+            ' The answer wanted is the address it sends on to, so it is not followed.
+            request.AllowAutoRedirect = False
+            Using response As HttpWebResponse = DirectCast(request.GetResponse(), HttpWebResponse)
+                Dim code As Integer = CInt(response.StatusCode)
+                If code < 300 OrElse code > 399 Then Return Nothing
+                Return UpdateCheck.VersionFromLatestRedirect(response.Headers("Location"), repo)
+            End Using
+        Catch
+            Return Nothing
+        End Try
     End Function
 
     Private Shared Function OpenRequest(url As String, token As String, accept As String) As HttpWebRequest

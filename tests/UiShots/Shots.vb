@@ -80,6 +80,13 @@ Public Module Shots
                         found = Updater.Check(repo, token, Version.Parse(pretend), apiBase)
                     End If
                     Console.WriteLine("CHECK " & found.State.ToString() & " | " & found.Message)
+                    ' The quick question PrintBill asks first, put to GitHub's web site itself.
+                    If String.Equals(apiBase, UpdateCheck.GitHubApi, StringComparison.OrdinalIgnoreCase) Then
+                        Dim onWeb As Version = Updater.NewestOnWeb(UpdateCheck.GitHubWeb, repo)
+                        Console.WriteLine("WEB " & If(onWeb Is Nothing, "no answer", onWeb.ToString(3)))
+                        Dim quick As UpdateCheckResult = Updater.Check(repo, "", If(onWeb, New Version(0, 0, 1)), "http://127.0.0.1:9/", UpdateCheck.GitHubWeb)
+                        Console.WriteLine("QUICK " & quick.State.ToString() & " | " & quick.Message)
+                    End If
                     If found.State = UpdateState.Available AndAlso args(5) <> "-" Then
                         Try
                             Updater.Download(found, repo, token, args(5), apiBase)

@@ -198,7 +198,7 @@ PrintBill keeps itself up to date from the GitHub repository.
 
 1. A change is pushed to the `main` branch of `DonnyIRIS/PrintBill`.
 2. GitHub runs the tests, builds `PrintBill.exe` on Windows, installs and updates it once on that Windows machine as a check, and only then publishes it as a new release (workflow `.github/workflows/release.yml`). This takes about three minutes. If any check fails, nothing is published and the PCs stay as they are.
-3. Each installed PrintBill looks at the newest release a minute after it starts and then every 15 minutes. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
+3. Each installed PrintBill looks at the newest release a minute after it starts and then every 5 minutes. When the release is newer, it downloads the file, checks it, and swaps itself for the new version at the first moment nothing is open (no prompt, no waiting job, no PrintBill window). A note near the clock says it was updated.
 
 **Version numbers**
 
@@ -206,7 +206,7 @@ Releases are numbered `major.minor.run`, for example 1.7.12: `major.minor` comes
 
 **No sign-in needed**
 
-The repository is public, so a PC needs no token or account to update. GitHub allows 60 such requests an hour from one internet address, and each running PrintBill uses four an hour. That is enough for about 15 PCs behind one internet connection; with more, some checks are refused and simply tried again at the next turn, so updates still arrive, a little later.
+The repository is public, so a PC needs no token or account to update. The regular look goes to GitHub's ordinary web page for the newest release, which any number of PCs can ask. GitHub's rationed service (60 requests an hour from one internet address) is only used when there is a newer version to fetch, or when the web page gives no answer; if a request is refused there, it is simply tried again at the next turn.
 
 **If the repository is ever made private: the access token**
 

@@ -85,7 +85,7 @@ Public Class TrayContext
     ''' <summary>True from the moment somebody asks for an update until it has been reported or installed.</summary>
     Private _manualUpdate As Boolean
     Private Const FirstUpdateCheckMs As Integer = 45 * 1000
-    Private Const UpdateCheckEveryMs As Integer = 15 * 60 * 1000
+    Private Const UpdateCheckEveryMs As Integer = 5 * 60 * 1000
     Private Const UpdateRetryIdleMs As Integer = 60 * 1000
 
     ''' <param name="openLog">True to open the Print Log straight away (any launch except the quiet one at sign-in).</param>

@@ -2738,6 +2738,16 @@ Public Module Tests
             Check(Not UpdateCheck.IsValidRepo(bad), "repo name refused: [" & bad.Replace(vbLf, "\n") & "]")
         Next
         Check(Not UpdateCheck.IsValidRepo(Nothing), "repo name refused: Nothing")
+        ' The quick look at GitHub's web page: where it sends a browser names the newest version.
+        CheckEq(UpdateCheck.LatestPageUrl("https://github.com", "DonnyIRIS/PrintBill"), "https://github.com/DonnyIRIS/PrintBill/releases/latest", "latest page address")
+        CheckEq(UpdateCheck.LatestPageUrl("http://127.0.0.1:8080/", "a/b"), "http://127.0.0.1:8080/a/b/releases/latest", "latest page address, base with a slash")
+        CheckEq(UpdateCheck.VersionFromLatestRedirect("https://github.com/DonnyIRIS/PrintBill/releases/tag/v1.7.29", "DonnyIRIS/PrintBill"), New Version(1, 7, 29), "latest page: the version it sends on to")
+        CheckEq(UpdateCheck.VersionFromLatestRedirect("/donnyiris/printbill/releases/tag/v2.0.1?x=1", "DonnyIRIS/PrintBill"), New Version(2, 0, 1), "latest page: a short address, other letter case, with a query")
+        Check(UpdateCheck.VersionFromLatestRedirect("https://github.com/DonnyIRIS/PrintBill/releases", "DonnyIRIS/PrintBill") Is Nothing, "latest page: no release yet names no version")
+        Check(UpdateCheck.VersionFromLatestRedirect("https://github.com/login?return_to=%2FDonnyIRIS%2FPrintBill", "DonnyIRIS/PrintBill") Is Nothing, "latest page: a sign-in page names no version")
+        Check(UpdateCheck.VersionFromLatestRedirect("https://github.com/Other/PrintBill/releases/tag/v9.9.9", "DonnyIRIS/PrintBill") Is Nothing, "latest page: another repository's release is not taken")
+        Check(UpdateCheck.VersionFromLatestRedirect("https://github.com/DonnyIRIS/PrintBill/releases/tag/nightly", "DonnyIRIS/PrintBill") Is Nothing, "latest page: a tag that is not a version")
+        Check(UpdateCheck.VersionFromLatestRedirect("", "DonnyIRIS/PrintBill") Is Nothing AndAlso UpdateCheck.VersionFromLatestRedirect(Nothing, "a/b") Is Nothing, "latest page: no address at all")
         CheckEq(UpdateCheck.LatestReleaseUrl("https://api.github.com", "DonnyIRIS/PrintBill"), "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/latest", "latest release address")
         CheckEq(UpdateCheck.LatestReleaseUrl("http://127.0.0.1:8080/", "a/b"), "http://127.0.0.1:8080/repos/a/b/releases/latest", "latest release address, base with a slash")
         Dim threw As Boolean = False

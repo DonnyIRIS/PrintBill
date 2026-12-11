@@ -69,6 +69,34 @@ Public NotInheritable Class UpdateCheck
     End Function
 
     ''' <summary>The API address of a repository's newest published release.</summary>
+    ''' <summary>GitHub's ordinary web site (as opposed to its API, which is rationed per internet address).</summary>
+    Public Const GitHubWeb As String = "https://github.com"
+
+    ''' <summary>The web page that sends a browser on to the repository's newest release.</summary>
+    Public Shared Function LatestPageUrl(webBase As String, repo As String) As String
+        Return webBase.TrimEnd("/"c) & "/" & repo & "/releases/latest"
+    End Function
+
+    ''' <summary>
+    ''' The version named by where that page sends the browser (".../owner/name/releases/tag/v1.7.3").
+    ''' Nothing when the address is not of that kind or does not name a version.
+    ''' </summary>
+    Public Shared Function VersionFromLatestRedirect(location As String, repo As String) As Version
+        If String.IsNullOrWhiteSpace(location) OrElse String.IsNullOrWhiteSpace(repo) Then Return Nothing
+        Dim marker As String = "/" & repo.Trim() & "/releases/tag/"
+        Dim at As Integer = location.IndexOf(marker, StringComparison.OrdinalIgnoreCase)
+        If at < 0 Then Return Nothing
+        Dim tag As String = location.Substring(at + marker.Length)
+        Dim cut As Integer = tag.IndexOfAny(New Char() {"?"c, "#"c, "/"c})
+        If cut >= 0 Then tag = tag.Substring(0, cut)
+        Try
+            tag = Uri.UnescapeDataString(tag)
+        Catch ex As UriFormatException
+            Return Nothing
+        End Try
+        Return ParseVersion(tag)
+    End Function
+
     Public Shared Function LatestReleaseUrl(apiBase As String, repo As String) As String
         If Not IsValidRepo(repo) Then Throw New ArgumentException("Not a GitHub repository name (owner/name): " & repo)
         Return apiBase.TrimEnd("/"c) & "/repos/" & repo & "/releases/latest"
