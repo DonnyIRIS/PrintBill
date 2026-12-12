@@ -114,6 +114,17 @@ Public NotInheritable Class CrashGuard
         Return True
     End Function
 
+    ''' <summary>
+    ''' Forgets the restarts noted so far. Used when the version they belonged to has been taken out again: the
+    ''' version that was put back starts with a clean slate.
+    ''' </summary>
+    Public Shared Sub Forget()
+        Try
+            If File.Exists(RestartsPath) Then File.Delete(RestartsPath)
+        Catch
+        End Try
+    End Sub
+
     ''' <summary>The restart times in the file that are still within the window (unreadable lines are ignored).</summary>
     Public Shared Function RecentRestarts(lines As IEnumerable(Of String), now As DateTime) As List(Of DateTime)
         Dim recent As New List(Of DateTime)()

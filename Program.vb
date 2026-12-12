@@ -153,6 +153,8 @@ Public Module Program
                 notice = "A newer version of PrintBill" & If(skipped Is Nothing, "", " (" & skipped.ToString(3) & ")") &
                          " did not start properly on this PC, so PrintBill went back to version " & Updater.CurrentVersion.ToString(3) & ". Printing works as before."
                 ActivityLog.Add(notice)
+                ' Any restarts noted were the other version's; this one starts with a clean slate.
+                CrashGuard.Forget()
             ElseIf recovering Then
                 ActivityLog.Add("PrintBill started itself again after stopping unexpectedly.")
             End If
