@@ -60,6 +60,7 @@ Public Module Tests
         Run("listener edge cases", AddressOf TestListenerEdges)
         Run("listener fault", AddressOf TestListenerFault)
         Run("listener and a silent caller", AddressOf TestListenerSilentCaller)
+        Run("listener and a job that is slow to begin", AddressOf TestListenerSlowStarter)
         Run("windows page count", AddressOf TestWindowsCount)
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
@@ -2298,6 +2299,69 @@ Public Module Tests
             Check(arrived.TryTake(slowJob, 6000), "silent caller: a job that pauses after it has begun still arrives")
             If slowJob IsNot Nothing Then CheckEq(File.ReadAllText(slowJob.DataPath), "first half, second half", "silent caller: and it is whole")
             CheckEq(failures, 0, "silent caller: nothing was reported as failed")
+        End Using
+    End Sub
+
+    ''' <summary>
+    ''' A silent caller is only let go early when somebody is waiting behind it. A job that is merely slow to
+    ''' begin, with nobody behind it (Windows sends its jobs one after the other), keeps its connection for as
+    ''' long as any pause in a job may last.
+    ''' </summary>
+    Private Sub TestListenerSlowStarter()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold-slowstart"))
+        Dim arrived As New Concurrent.BlockingCollection(Of HeldJob)()
+        Dim failures As Integer = 0
+        Using listener As New PortListener(0, queue)
+            AddHandler listener.JobReceived, Sub(j) arrived.Add(j)
+            AddHandler listener.ReceiveFailed, Sub(m) Interlocked.Increment(failures)
+            listener.IdleTimeoutMs = 20000
+            listener.FirstByteTimeoutMs = 400
+            listener.Start()
+
+            ' Connects, says nothing for four times the limit, then sends its job. Nobody else is waiting.
+            Using slow As New TcpClient()
+                slow.Connect(IPAddress.Loopback, listener.ActualPort)
+                Thread.Sleep(1600)
+                Dim data As Byte() = Ascii("a job that took its time to begin")
+                Dim sent As Boolean = True
+                Try
+                    slow.GetStream().Write(data, 0, data.Length)
+                Catch
+                    sent = False
+                End Try
+                Check(sent, "slow to begin: its connection is still open when it starts sending")
+            End Using
+            Dim job As HeldJob = Nothing
+            Check(arrived.TryTake(job, 6000), "slow to begin: a job that begins late, with nobody waiting behind it, still arrives")
+            If job IsNot Nothing Then
+                CheckEq(File.ReadAllText(job.DataPath), "a job that took its time to begin", "slow to begin: and it is whole")
+                queue.Remove(job)
+            End If
+            CheckEq(failures, 0, "slow to begin: nothing was reported as failed")
+
+            ' A caller that never says anything, with nobody behind it, is let go when the idle time is up: not sooner.
+            listener.IdleTimeoutMs = 1500
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Dim hungUpAfter As Long = -1
+            Using silent As New TcpClient()
+                silent.Connect(IPAddress.Loopback, listener.ActualPort)
+                silent.ReceiveTimeout = 8000
+                Try
+                    Dim one(0) As Byte
+                    If silent.GetStream().Read(one, 0, 1) = 0 Then hungUpAfter = watch.ElapsedMilliseconds
+                Catch
+                    hungUpAfter = watch.ElapsedMilliseconds
+                End Try
+            End Using
+            Check(hungUpAfter >= 1300, "slow to begin: a silent caller with nobody behind it keeps its connection for the idle time (" & hungUpAfter.ToString() & " ms)")
+            Check(hungUpAfter >= 0 AndAlso hungUpAfter < 6000, "slow to begin: and is let go once the idle time is up (" & hungUpAfter.ToString() & " ms)")
+            CheckEq(failures, 0, "slow to begin: a caller that never sent anything is not reported as a failed job")
+
+            ' And the listener carries on: the next job is received.
+            SendBytes(listener.ActualPort, Ascii("the job after all that"))
+            Dim nextJob As HeldJob = Nothing
+            Check(arrived.TryTake(nextJob, 6000), "slow to begin: the next job arrives")
+            If nextJob IsNot Nothing Then CheckEq(File.ReadAllText(nextJob.DataPath), "the job after all that", "slow to begin: and it is whole")
         End Using
     End Sub
 

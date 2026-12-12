@@ -272,7 +272,7 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 - **The print log cannot be read (a damaged file).** PrintBill still starts: the damaged file is kept next to the database as `PrintBill.db.damaged-<date and time>`, a new print log is begun, and a notice says so. Nothing is deleted.
 - **PrintBill cannot receive print jobs because the port is in use.** It keeps trying every few seconds and says who has the port: another person signed in to the same PC whose PrintBill started first (it clears when that person signs out), another program (by name), or a program that has already ended (restart PrintBill, then the PC). **Check Printing** shows the same.
 - **The port stops answering while PrintBill runs.** PrintBill notices, opens it again and writes that down.
-- **Something on the PC opens the port and sends nothing.** It is let go after 30 seconds, so print jobs behind it do not wait.
+- **Something on the PC opens the port and sends nothing.** Once a print job is waiting behind it, it is let go after 30 seconds of silence, so the job does not wait for the full five minutes. (With nothing waiting behind it, it keeps its connection for those five minutes, so a print job that is merely slow to begin is never cut off.)
 
 ## Things to know
 

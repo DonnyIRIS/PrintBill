@@ -377,6 +377,88 @@ Public Module Driver
         Thread.Sleep(300)
     End Sub
 
+    <DllImport("user32.dll")>
+    Private Function EnumChildWindows(parent As IntPtr, callback As EachWindow, lParam As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll", EntryPoint:="SendMessageW")>
+    Private Function SendMessagePlain(window As IntPtr, message As UInteger, wParam As IntPtr, lParam As IntPtr) As IntPtr
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function IsWindowEnabled(window As IntPtr) As Boolean
+    End Function
+
+    ''' <summary>The billing prompt that is on screen, as a plain window (no accessibility involved); zero when none came.</summary>
+    Private Function FindPromptWindow(timeoutMs As Integer) As IntPtr
+        Dim clock As Stopwatch = Stopwatch.StartNew()
+        Do
+            Dim handle As IntPtr = IntPtr.Zero
+            EnumWindows(Function(window As IntPtr, lParam As IntPtr) As Boolean
+                            If IsWindowVisible(window) AndAlso CaptionOf(window) = PromptTitle Then
+                                handle = window
+                                Return False
+                            End If
+                            Return True
+                        End Function, IntPtr.Zero)
+            If handle <> IntPtr.Zero Then Return handle
+            Thread.Sleep(200)
+        Loop While clock.ElapsedMilliseconds < timeoutMs
+        Return IntPtr.Zero
+    End Function
+
+    ''' <summary>
+    ''' Fills in the billing prompt of the running PrintBill and presses Print, with plain Windows messages only:
+    ''' nothing here goes through UI Automation or any other accessibility route. Used where what PrintBill itself
+    ''' keeps hold of is measured, because Windows keeps a window that was looked at through accessibility alive
+    ''' for a while on behalf of whoever looked (a screen reader, or the other way of answering used by the checks).
+    ''' answerplain &lt;db, unused&gt; &lt;output file&gt; &lt;billing number&gt; &lt;bw|color&gt; &lt;seconds to wait for the prompt&gt;
+    ''' Writes "DONE print | prompt closed", or "FAILED reason".
+    ''' </summary>
+    Public Sub AnswerPlain(outPath As String, billing As String, kind As String, waitSeconds As Integer)
+        Try
+            Dim prompt As IntPtr = FindPromptWindow(waitSeconds * 1000)
+            If prompt = IntPtr.Zero Then
+                File.WriteAllText(outPath, "FAILED no billing prompt appeared within " & waitSeconds.ToString() & " seconds")
+                Return
+            End If
+            Dim wanted As String = If(kind = "color", "&Color", "Black && &White")
+            Dim box As IntPtr = IntPtr.Zero
+            Dim choice As IntPtr = IntPtr.Zero
+            Dim print As IntPtr = IntPtr.Zero
+            ' The window exists a moment before everything in it does.
+            Dim ready As Stopwatch = Stopwatch.StartNew()
+            Do
+                Dim parts As New List(Of IntPtr)()
+                EnumChildWindows(prompt, Function(window As IntPtr, lParam As IntPtr) As Boolean
+                                             parts.Add(window)
+                                             Return True
+                                         End Function, IntPtr.Zero)
+                ' The billing number box is a combo box; the part of it that is typed into is a plain Windows edit box
+                ' (the box for the pages is one of Windows Forms' own).
+                box = parts.FirstOrDefault(Function(w) ClassOf(w) = "Edit")
+                choice = parts.FirstOrDefault(Function(w) TextOf(w).StartsWith(wanted, StringComparison.Ordinal))
+                print = parts.FirstOrDefault(Function(w) TextOf(w) = "Print")
+                If box <> IntPtr.Zero AndAlso choice <> IntPtr.Zero AndAlso print <> IntPtr.Zero AndAlso IsWindowEnabled(print) Then Exit Do
+                Thread.Sleep(150)
+            Loop While ready.ElapsedMilliseconds < 15000
+            If box = IntPtr.Zero OrElse choice = IntPtr.Zero OrElse print = IntPtr.Zero Then
+                File.WriteAllText(outPath, "FAILED the prompt's parts were not found (box " & (box <> IntPtr.Zero).ToString() & ", choice " & (choice <> IntPtr.Zero).ToString() & ", Print " & (print <> IntPtr.Zero).ToString() & ")")
+                Return
+            End If
+            SendMessage(box, WmSetText, IntPtr.Zero, billing)
+            SendMessagePlain(choice, BmClick, IntPtr.Zero, IntPtr.Zero)
+            SendMessagePlain(print, BmClick, IntPtr.Zero, IntPtr.Zero)
+            Dim closing As Stopwatch = Stopwatch.StartNew()
+            Do While IsWindow(prompt) AndAlso closing.ElapsedMilliseconds < 60000
+                Thread.Sleep(100)
+            Loop
+            File.WriteAllText(outPath, "DONE print | " & If(IsWindow(prompt), "prompt still open", "prompt closed"))
+        Catch ex As Exception
+            File.WriteAllText(outPath, "FAILED " & ex.GetType().Name & ": " & ex.Message)
+        End Try
+    End Sub
+
     ''' <summary>
     ''' Does what a person does at the billing prompt of the running PrintBill.
     ''' answer &lt;db, unused&gt; &lt;output file&gt; &lt;billing number&gt; &lt;bw|color|none&gt; &lt;print|cancel|tryagain|look&gt; &lt;seconds to wait for the prompt&gt;

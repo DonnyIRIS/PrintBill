@@ -247,6 +247,9 @@ Public Module Shots
                 Case "answer"
                     ' Answers the running PrintBill's billing prompt: answer <db, unused> <output file> <billing number> <bw|color|none> <print|cancel|tryagain|look> <seconds>
                     Driver.Answer(args(2), args(3), args(4), args(5), Integer.Parse(args(6)))
+                Case "answerplain"
+                    ' The same with plain Windows messages only (no accessibility route): answerplain <db, unused> <output file> <billing number> <bw|color> <seconds>
+                    Driver.AnswerPlain(args(2), args(3), args(4), Integer.Parse(args(5)))
                 Case "soak"
                     ' A long run of jobs through the receiving and sending parts: soak <db, unused> <output file> <jobs>
                     Driver.Soak(args(2), Integer.Parse(args(3)))

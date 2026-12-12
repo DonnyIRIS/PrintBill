@@ -36,9 +36,11 @@ Public NotInheritable Class PortListener
     Public Property IdleTimeoutMs As Integer = 300000
 
     ''' <summary>
-    ''' A caller that has connected but sends nothing at all is let go after this long. Jobs arrive one at a time,
-    ''' so without it something on this PC that merely opens the port and keeps it open (a scanner, say) would
-    ''' keep every print job waiting for the full idle time. Windows starts sending a job the moment it connects.
+    ''' A caller that has connected but sent nothing at all for this long is let go as soon as somebody else is
+    ''' waiting to be heard. Jobs arrive one at a time, so without it something on this PC that merely opens the
+    ''' port and keeps it open (a scanner, say) would keep a print job waiting for the full idle time. With nobody
+    ''' waiting behind it a silent caller keeps its connection for the idle time: a job that is only slow to begin
+    ''' is never cut off (Windows sends its jobs one after the other, so nothing waits behind such a job).
     ''' </summary>
     Public Property FirstByteTimeoutMs As Integer = 30000
 
@@ -180,8 +182,10 @@ Public NotInheritable Class PortListener
         Dim probeClock As Stopwatch = Nothing
         Dim windowsJobId As Integer = 0
 
-        client.ReceiveTimeout = Math.Max(1, Math.Min(FirstByteTimeoutMs, IdleTimeoutMs))
+        client.ReceiveTimeout = Math.Max(1, IdleTimeoutMs)
         Try
+            ' Nothing is written down for a caller that is let go without having said anything.
+            If Not WaitForFirstByte(client) Then Return
             Using ns As NetworkStream = client.GetStream()
                 Using fs As New FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.Read, 65536)
                     Dim buffer(65535) As Byte
@@ -191,8 +195,6 @@ Public NotInheritable Class PortListener
                             complete = True
                             Exit Do
                         End If
-                        ' The job has begun: from here on a pause may last as long as the idle time allows.
-                        If total = 0 Then client.ReceiveTimeout = IdleTimeoutMs
                         fs.Write(buffer, 0, n)
                         total += n
                         ' The job is in the Windows queue while it arrives. Windows' page count can
@@ -243,6 +245,31 @@ Public NotInheritable Class PortListener
         End Try
         RaiseEvent JobReceived(job)
     End Sub
+
+    ''' <summary>
+    ''' Waits until a caller has sent something or has hung up (True: reading it then says which). False when
+    ''' the caller is to be let go without having said anything: it has been silent for the whole idle time, or
+    ''' for FirstByteTimeoutMs while somebody else is waiting to be heard.
+    ''' </summary>
+    Private Function WaitForFirstByte(client As TcpClient) As Boolean
+        Dim silent As Stopwatch = Stopwatch.StartNew()
+        Do
+            If client.Client.Poll(200000, SelectMode.SelectRead) Then Return True
+            If _stopping Then Return False
+            If silent.ElapsedMilliseconds >= IdleTimeoutMs Then Return False
+            If silent.ElapsedMilliseconds >= FirstByteTimeoutMs AndAlso SomebodyElseWaiting() Then Return False
+        Loop
+    End Function
+
+    ''' <summary>True when another caller has connected and is waiting for the one being heard to finish.</summary>
+    Private Function SomebodyElseWaiting() As Boolean
+        Try
+            Dim l As TcpListener = _listener
+            Return l IsNot Nothing AndAlso l.Pending()
+        Catch
+            Return False
+        End Try
+    End Function
 
     ''' <summary>
     ''' Gives a received job its final name. Tried for three seconds, because a virus scanner looking at the

@@ -1048,28 +1048,62 @@ if ($madePrinter) {
             $line = "$(Stats) ownKB=$kb"
             return $line
         }
-        foreach ($n in 12..14) { $null = PrintDocument $n; $null = Answer "48$n" 'bw' 'print' }
+        function Growth($before, $after, $what) {
+            $grew = @{}
+            foreach ($name in 'handles', 'threads', 'gdi', 'user', 'ownKB', 'privateMB') {
+                $grew[$name] = (StatOf $after $name) - (StatOf $before $name)
+                Write-Host "    $name grew by $($grew[$name]) $what"
+            }
+            return $grew
+        }
+        # Answered with plain Windows messages, not through the accessibility route the other checks use: Windows keeps
+        # a window that was looked at through accessibility alive for a while on behalf of whoever looked, and that
+        # would be counted here as something PrintBill keeps.
+        function AnswerPlain($billing, $kind) {
+            $line = (Drive @('answerplain', $billing, $kind, '90') 210)[0]
+            if ($line -notlike 'DONE print | prompt closed*') { throw "FAILED: a prompt was not answered ($line)" }
+        }
+        foreach ($n in 12..14) { $null = PrintDocument $n; AnswerPlain "48$n" 'bw' }
         $statsBefore = Holding
         foreach ($n in 15..34) {
             $null = PrintDocument $n
-            $said = Answer "48$n" $(if ($n % 2) { 'bw' } else { 'color' }) 'print'
-            if ($said -notlike 'DONE print | prompt closed*') { throw "FAILED: job $n was not answered ($said)" }
+            AnswerPlain "48$n" $(if ($n % 2) { 'bw' } else { 'color' })
         }
-        Expect (PrinterGotMore 23) "twenty-three more documents were printed, asked about and sent on"
+        Expect (PrinterGotMore 23) "twenty-three more documents were printed, answered and sent on"
         Expect (HoldEmpty) "nothing is left held"
+        $record = LastRecord
+        Write-Host "    $record"
+        Expect ($record -match '^RECORD \d+ \| PrintBill check PrintBill job 34\.txt \| 4834 \| \d+ \| COLOR \| ') "the last of them is on the print log with the billing number and the choice that were entered"
         Start-Sleep -Seconds 5
         $statsAfter = Holding
-        $grew = @{}
-        foreach ($name in 'handles', 'threads', 'gdi', 'user', 'ownKB', 'privateMB') {
-            $grew[$name] = (StatOf $statsAfter $name) - (StatOf $statsBefore $name)
-            Write-Host "    $name grew by $($grew[$name]) over 20 jobs"
-        }
+        $grew = Growth $statsBefore $statsAfter 'over 20 jobs'
         # Something left behind for every job would show as 20 or more.
         Later ($grew['gdi'] -le 15) "20 more jobs did not each leave a drawing object behind (grew by $($grew['gdi']), limit 15)"
         Later ($grew['user'] -le 15) "nor a window (grew by $($grew['user']), limit 15)"
         Later ($grew['handles'] -le 25) "nor handles (grew by $($grew['handles']), limit 25)"
         Later ($grew['threads'] -le 6) "nor a thread (grew by $($grew['threads']), limit 6)"
         Later ($grew['ownKB'] -le 2000) "and its own memory after a clean-up is where it was (grew by $($grew['ownKB']) KB, limit 2000)"
+
+        # The same again answered through the accessibility route (as a screen reader would use the prompt).
+        PrinterMark
+        foreach ($n in 100..119) {
+            $null = PrintDocument $n
+            $said = Answer "49$n" $(if ($n % 2) { 'bw' } else { 'color' }) 'print'
+            if ($said -notlike 'DONE print | prompt closed*') { throw "FAILED: job $n was not answered ($said)" }
+        }
+        Expect (PrinterGotMore 20) "twenty more were answered through the accessibility route"
+        Start-Sleep -Seconds 5
+        $statsRoute = Holding
+        $grewRoute = Growth $statsAfter $statsRoute 'over 20 jobs answered through the accessibility route'
+        if ($Only -match 'wait') {
+            # For finding out (a run started by hand with 'wait' in what to run): does what was kept on behalf of the
+            # accessibility route go away by itself?
+            foreach ($minutes in 3, 7) {
+                Start-Sleep -Seconds $(if ($minutes -eq 3) { 180 } else { 240 })
+                $statsLater = Holding
+                $null = Growth $statsAfter $statsLater "$minutes minutes after those jobs"
+            }
+        }
     }
 
     # The documents above came with "black and white" from Windows, which the prompt offers ready chosen.
