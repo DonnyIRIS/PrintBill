@@ -1095,6 +1095,12 @@ if ($madePrinter) {
         Start-Sleep -Seconds 5
         $statsRoute = Holding
         $grewRoute = Growth $statsAfter $statsRoute 'over 20 jobs answered through the accessibility route'
+        # Windows keeps a window that was looked at through accessibility in memory after it has closed, for as long as
+        # the program runs (measured: still there seven minutes later). Such a window must not keep a drawing object
+        # with it: Windows gives a program 10,000 of them, and a prompt is answered for every document printed. Up to
+        # 1.7.35 each kept one (its font); now a window gives it back as it closes (Ui.GiveBackFont).
+        Later ($grewRoute['gdi'] -le 15) "prompts answered through the accessibility route do not each leave a drawing object behind either (grew by $($grewRoute['gdi']), limit 15)"
+        Write-Host "    (the rest of what grew there comes with the accessibility route itself: answered with plain messages, nothing grows, as measured above)"
         if ($Only -match 'wait') {
             # For finding out (a run started by hand with 'wait' in what to run): does what was kept on behalf of the
             # accessibility route go away by itself?

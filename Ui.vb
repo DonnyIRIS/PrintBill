@@ -40,6 +40,23 @@ Public Module Ui
         f.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
         f.AutoScaleMode = AutoScaleMode.Dpi
         f.Icon = AppIcon()
+        AddHandler f.Disposed, AddressOf GiveBackFont
+    End Sub
+
+    ''' <summary>
+    ''' A window that something looked at through Windows' accessibility (a screen reader, a remote-support or
+    ''' typing tool) is kept in memory by Windows after it has closed, for as long as PrintBill runs. On its own it
+    ''' would keep the font handle it was drawn with, one for every billing prompt answered, and Windows gives a
+    ''' program only 10,000 such handles. So a window gives its font handle back the moment it closes.
+    ''' (Seen in the Windows checks: 20 prompts answered through the accessibility route left 20 handles behind.)
+    ''' </summary>
+    Private Sub GiveBackFont(sender As Object, e As EventArgs)
+        Try
+            Dim closed As Form = TryCast(sender, Form)
+            If closed IsNot Nothing Then closed.Font = Nothing
+        Catch
+            ' Only a tidy-up: the window is closed either way.
+        End Try
     End Sub
 
     Public Function Money(amount As Decimal) As String
