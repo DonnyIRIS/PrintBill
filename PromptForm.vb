@@ -34,6 +34,9 @@ Public Class PromptForm
     ''' <summary>Jobs this long are confirmed before printing, in case the count is wrong.</summary>
     Private Const LargeJobPages As Integer = 250
 
+    ''' <summary>The fonts this window made for itself; given back to Windows when it closes instead of some time later.</summary>
+    Private ReadOnly _ownFonts As New List(Of Font)()
+
     Private _busy As Boolean
     Private _printed As Boolean
     Private _discarded As Boolean
@@ -92,10 +95,12 @@ Public Class PromptForm
         root.Padding = New Padding(14)
         root.Location = New Point(0, 0)
 
+        Dim headingFont As New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 2.0F, FontStyle.Bold)
+        _ownFonts.Add(headingFont)
         Dim heading As New Label() With {
             .Text = "Enter a billing number to print this document",
             .AutoSize = True,
-            .Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 2.0F, FontStyle.Bold),
+            .Font = headingFont,
             .Margin = New Padding(3, 0, 3, 12)}
         root.Controls.Add(heading, 0, 0)
         root.SetColumnSpan(heading, 2)
@@ -182,6 +187,7 @@ Public Class PromptForm
         root.Controls.Add(Ui.MakeLabel("Cost:"), 0, 5)
         _lblCost.AutoSize = True
         _lblCost.Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 3.0F, FontStyle.Bold)
+        _ownFonts.Add(_lblCost.Font)
         _lblCost.Margin = New Padding(3, 3, 3, 6)
         root.Controls.Add(_lblCost, 1, 5)
 
@@ -380,6 +386,16 @@ Public Class PromptForm
         Close()
         Return True
     End Function
+
+    Protected Overrides Sub Dispose(disposing As Boolean)
+        MyBase.Dispose(disposing)
+        If disposing Then
+            For Each made In _ownFonts
+                made.Dispose()
+            Next
+            _ownFonts.Clear()
+        End If
+    End Sub
 
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
         ' For the automatic checks only: how Windows says the prompt is being closed.

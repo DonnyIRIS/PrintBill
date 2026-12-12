@@ -618,11 +618,14 @@ Public Module Driver
                             ' it must be dropped and reported, never held as if it were whole.
                             Dim before As Integer = dropped
                             Dim half As Integer = Math.Max(1, size \ 2)
-                            Using c As New TcpClient()
-                                c.Client.LingerState = New LingerOption(True, 0)
-                                c.Connect(IPAddress.Loopback, port)
-                                c.GetStream().Write(data, 0, half)
+                            ' Closed without saying goodbye, so the other end sees the connection reset. (Closing a
+                            ' TcpClient or its stream says goodbye first, which looks like the end of a whole job.)
+                            Using s As New Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                                s.Connect(IPAddress.Loopback, port)
+                                s.Send(data, 0, half, SocketFlags.None)
                                 Thread.Sleep(150)
+                                s.LingerState = New LingerOption(True, 0)
+                                s.Close()
                             End Using
                             brokenOff += 1
                             If droppedGate.WaitOne(8000) AndAlso dropped = before + 1 Then Continue For

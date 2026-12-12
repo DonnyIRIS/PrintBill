@@ -171,6 +171,16 @@ Public Class TrayContext
                                          If command = "test-screen-fault" AndAlso TestHooks.Enabled Then
                                              Post(Sub() Throw New InvalidOperationException("A screen fault made on purpose by the automatic checks."))
                                          End If
+                                         ' Clears away what is no longer in use and writes down how much memory is still held,
+                                         ' so that the checks can tell what is really kept from what is merely not yet cleared.
+                                         If command = "test-gc" AndAlso TestHooks.Enabled Then
+                                             Post(Sub()
+                                                      GC.Collect()
+                                                      GC.WaitForPendingFinalizers()
+                                                      GC.Collect()
+                                                      ActivityLog.Add("Check: memory in use after a clean-up: " & (GC.GetTotalMemory(False) \ 1024).ToString() & " KB.")
+                                                  End Sub)
+                                         End If
                                          ' Treats the file waiting as PrintBill.new.exe as a downloaded update: start-up test, swap, hand-over.
                                          If command = "test-apply" AndAlso TestHooks.Enabled Then Post(Sub() ApplyWaitingFileForChecks())
                                      End Sub)

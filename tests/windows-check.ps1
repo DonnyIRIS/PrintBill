@@ -1028,10 +1028,19 @@ if ($madePrinter) {
     }
 
     Section "6h. Twenty more documents, watching what the running PrintBill holds on to" {
-        Ready
+        Ready -Checks
         PrinterMark
+        # PrintBill is first told to clear away what it no longer uses, so that what is measured is what it really keeps.
+        function Measure {
+            $mark = ActivityCount
+            if ((Drive @('signal', 'test-gc'))[0] -ne 'SENT') { throw "FAILED: PrintBill did not take the request to clear up" }
+            if (-not (WaitActivity $mark 'Check: memory in use after a clean-up: (\d+) KB' 30)) { throw "FAILED: PrintBill did not report its memory" }
+            $kb = [int](((ActivitySince $mark) | Where-Object { $_ -match 'memory in use after a clean-up: (\d+) KB' } | Select-Object -Last 1) -replace '^.*clean-up: (\d+) KB.*$', '$1')
+            $line = "$(Stats) ownKB=$kb"
+            return $line
+        }
         foreach ($n in 12..14) { $null = PrintDocument $n; $null = Answer "48$n" 'bw' 'print' }
-        $statsBefore = Stats
+        $statsBefore = Measure
         foreach ($n in 15..34) {
             $null = PrintDocument $n
             $said = Answer "48$n" $(if ($n % 2) { 'bw' } else { 'color' }) 'print'
@@ -1040,15 +1049,15 @@ if ($madePrinter) {
         Expect (PrinterGotMore 23) "twenty-three more documents were printed, asked about and sent on"
         Expect (HoldEmpty) "nothing is left held"
         Start-Sleep -Seconds 5
-        $statsAfter = Stats
-        foreach ($name in 'handles', 'threads', 'gdi', 'user', 'privateMB') {
+        $statsAfter = Measure
+        foreach ($name in 'handles', 'threads', 'gdi', 'user', 'ownKB', 'privateMB') {
             Write-Host "    $name grew by $((StatOf $statsAfter $name) - (StatOf $statsBefore $name)) over 20 jobs"
         }
-        Later ((StatOf $statsAfter 'gdi') - (StatOf $statsBefore 'gdi') -le 60) "the running PrintBill is not piling up drawing objects over 20 jobs"
-        Later ((StatOf $statsAfter 'user') - (StatOf $statsBefore 'user') -le 60) "nor windows"
-        Later ((StatOf $statsAfter 'handles') - (StatOf $statsBefore 'handles') -le 150) "nor handles"
-        Later ((StatOf $statsAfter 'threads') - (StatOf $statsBefore 'threads') -le 12) "nor threads"
-        Later ((StatOf $statsAfter 'privateMB') - (StatOf $statsBefore 'privateMB') -le 60) "nor memory"
+        Later ((StatOf $statsAfter 'gdi') - (StatOf $statsBefore 'gdi') -le 10) "after 20 more jobs the running PrintBill holds no more drawing objects than before"
+        Later ((StatOf $statsAfter 'user') - (StatOf $statsBefore 'user') -le 10) "nor windows"
+        Later ((StatOf $statsAfter 'handles') - (StatOf $statsBefore 'handles') -le 40) "nor handles"
+        Later ((StatOf $statsAfter 'threads') - (StatOf $statsBefore 'threads') -le 6) "nor threads"
+        Later ((StatOf $statsAfter 'ownKB') - (StatOf $statsBefore 'ownKB') -le 1500) "nor memory of its own"
     }
 
     # The documents above came with "black and white" from Windows, which the prompt offers ready chosen.
@@ -1061,6 +1070,39 @@ if ($madePrinter) {
         Expect ($said -like 'DONE print | prompt still open | status: Choose Black*White or Color*') "Print is refused until Black & White or Color is chosen ($said)"
     }
 
+    Section "6j. Sending on through the real printer's entry in Windows (how some office PCs are set up)" {
+        CleanSlate
+        if (-not $script:printerProcess -or $script:printerProcess.HasExited) { StartPrinter }
+        # A printer in Windows whose port leads to the stand-in printer.
+        $viaWindows = 'Office Test Printer 2'
+        $viaPort = "IP_127.0.0.1_$printerPort"
+        if (-not (Get-PrinterPort -Name $viaPort -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $viaPort -PrinterHostAddress '127.0.0.1' -PortNumber $printerPort }
+        if (-not (Get-Printer -Name $viaWindows -ErrorAction SilentlyContinue)) { Add-Printer -Name $viaWindows -DriverName 'Generic / Text Only' -PortName $viaPort }
+        $code = Run $Exe @('/install', "`"/windowsprinter:$viaWindows`"", '/bw:0.10', '/color:0.50', '/updates:off', '/nostart') 240
+        $script:installedIs = 'through Windows'
+        Expect ($code -eq 0) "setup switched PrintBill to sending on through the Windows printer '$viaWindows' (got $code)"
+        Start-Process -FilePath $installed -ArgumentList '/startup'
+        Expect (WaitReceiving) "PrintBill is running and receiving"
+        $records = RecordCount
+        PrinterMark
+        $mark = ActivityCount
+        $doc = PrintDocument 70
+        $said = Answer '4770' 'color' 'print'
+        Expect ($said -like 'DONE print | prompt closed*') "the prompt is answered and closes"
+        Expect (PrinterGotMore 1 90) "the printer received the document through its Windows entry"
+        Expect ((LastAtPrinter) -eq (Fingerprint $doc)) "unchanged, byte for byte"
+        Expect (HoldEmpty) "nothing is left held"
+        Expect ((RecordCount) -eq $records + 1) "it is on the print log once"
+        $record = LastRecord
+        Write-Host "    $record"
+        Expect ($record -match '^RECORD \d+ \| PrintBill check PrintBill job 70\.txt \| 4770 \| \d+ \| COLOR \| ') "with its billing number, as color"
+        Expect (@((ActivitySince $mark) | Where-Object { $_ -like "*Sent to the printer: `"PrintBill check PrintBill job 70.txt`" -> *$viaWindows*" }).Count -eq 1) "and the activity record says it was sent to that printer"
+        $left = $true
+        foreach ($i in 1..40) { if (@(Get-PrintJob -PrinterName $viaWindows -ErrorAction SilentlyContinue).Count -eq 0) { $left = $false; break }; Start-Sleep -Milliseconds 500 }
+        Expect (-not $left) "the Windows printer's queue is empty again"
+        CleanSlate
+    }
+
     Section "7. PrintBill comes back by itself after stopping unexpectedly, and stays stopped after three times in ten minutes" {
         CleanSlate
         Ready -Checks
@@ -1070,13 +1112,13 @@ if ($madePrinter) {
 
         Expect ((Drive @('signal', 'test-screen-fault'))[0] -eq 'SENT') "a fault was made in one of PrintBill's windows"
         Start-Sleep -Seconds 3
-        Picture '7-window-fault' 'PrintBill'
         $c = RunningCopies
         Expect ($c.Count -eq 1 -and $c[0].Id -eq $first) "PrintBill is still running, the same copy"
         Expect (@((ActivitySince $mark) | Where-Object { $_ -match 'Problem: InvalidOperationException: A screen fault made on purpose' }).Count -eq 1) "the fault is in the activity record"
+        # It is said in a note near the clock, not in a message that has to be answered: the next prompt is not held up.
         $doc = PrintDocument 40
         $said = Answer '4740' 'bw' 'print'
-        Expect ($said -like 'DONE print | prompt closed*') "and a document printed while the message about it is still on screen is asked about and printed"
+        Expect ($said -like 'DONE print | prompt closed*') "and a document printed right after it is asked about and printed, with nobody having to answer a message first"
         Expect (PrinterGotMore) "the printer received it"
 
         foreach ($round in 1..3) {
@@ -1143,7 +1185,7 @@ Section "10. Three hundred jobs in a row through the parts that receive, hold, s
     Expect ($run[8] -eq $run[1] -and $run[9] -eq $run[1]) "each was printed once and logged once"
     Expect ($run[10] -eq '0') "nothing was left behind in the hold folder"
     Expect (@($soak | Where-Object { $_ -match '^(PROBLEM|FAILED)' }).Count -eq 0) "no problem was noted"
-    Later ([int]$run[4] -eq [int]$run[3] -and $run[5] -eq '0') "every job whose connection broke half-way was dropped and reported, none was kept as if it were whole ($($run[4]) of $($run[3]) reported, $($run[5]) kept)"
+    Expect ([int]$run[4] -eq [int]$run[3] -and $run[5] -eq '0') "every job whose connection was reset half-way was dropped and reported, none was kept as if it were whole ($($run[4]) of $($run[3]) reported, $($run[5]) kept)"
     Expect ($soak[1] -match '^GROWTH handles=(-?\d+) .* threads=(-?\d+) .* memoryMB=(-?\d+) ') "what the program held on to was measured"
     Later ([int]$Matches[1] -le 60 -and [int]$Matches[2] -le 6 -and [int]$Matches[3] -le 80) "and it did not grow with the number of jobs (handles +$($Matches[1]), threads +$($Matches[2]), memory +$($Matches[3]) MB)"
 
