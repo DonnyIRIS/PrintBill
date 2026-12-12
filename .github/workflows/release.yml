@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       quick:
-        description: 'Type yes for only a short look at the billing prompt on Windows (nothing is published)'
+        description: 'Type yes for only a short look at the billing prompt and the Monthly report on Windows (nothing is published)'
         required: false
         default: ''
       only:
@@ -101,8 +101,9 @@ jobs:
         run: |
           ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN -OldExe "$env:RUNNER_TEMP\printbill-old\PrintBill.exe" -Only "$env:ONLY"
 
-      # Started by hand with "quick": only the billing prompt, cancelled in each way a person can cancel it.
-      - name: A short look at the billing prompt on Windows
+      # Started by hand with "quick": only the billing prompt, cancelled in each way a person can cancel it,
+      # and a job corrected on the Monthly report.
+      - name: A short look at the billing prompt and the Monthly report on Windows
         if: ${{ inputs.quick != '' }}
         shell: pwsh
         run: ./tests/windows-quick.ps1 -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe)

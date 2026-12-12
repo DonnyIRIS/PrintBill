@@ -79,6 +79,18 @@ foreach ($run in @(@('seed', $shotDb), @('logshot', $shotDb, (Join-Path $shots '
 }
 Expect ((Test-Path (Join-Path $shots 'print-log-monthly-report.png')) -and (Test-Path (Join-Path $shots 'print-log-jobs.png'))) "pictures of the Print Log were taken ($shots)"
 
+# The Monthly report used the way a person corrects a mistake there, in the real window with its real buttons:
+# a client's line is chosen, one of its jobs is moved to another billing number with Edit, another is removed
+# with Delete, and after each step the window and the print log are looked at.
+Step "0b. A mistake is corrected on the Monthly report: Edit and Delete work on the job highlighted under the report"
+$reportOut = Join-Path $env:TEMP "printbill-reportedit-$PID.txt"
+$p = Start-Process -FilePath $Harness -ArgumentList @('reportedit', "`"$(Join-Path $env:TEMP "printbill-reportedit-$PID.db")`"", "`"$reportOut`"", "`"$(Join-Path $shots 'print-log-report-job-chosen.png')`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+$null = $p.Handle
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "FAILED: correcting a job on the Monthly report did not finish" }
+$reportSaid = @(Get-Content $reportOut -ErrorAction SilentlyContinue)
+$reportSaid | Where-Object { $_ -notlike 'RESULT *' } | ForEach-Object { Write-Host "  $_" }
+Expect ($reportSaid.Count -gt 20 -and $reportSaid[-1] -eq 'RESULT ok') "every step was as it should be ($(@($reportSaid | Where-Object { $_ -like 'ok *' }).Count) things looked at, $(@($reportSaid | Where-Object { $_ -like 'NOT OK*' }).Count) not as expected)"
+
 # ---------------------------------------------------------------- 1. unattended install
 Step "1. PrintBill.exe /install"
 $code = Run $Exe @('/install', '/bw:5', '/nosuchoption')

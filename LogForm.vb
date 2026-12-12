@@ -365,7 +365,10 @@ Public Class LogForm
                                                    ShowFigures()
                                                    If _tabs.SelectedIndex = ReportTabIndex Then
                                                        FitReportSplit()
+                                                       ' Coming to this tab starts with the whole month, and its newest job highlighted.
                                                        _gridReport.ClearSelection()
+                                                       _reportBilling = Nothing
+                                                       ShowReportJobs(True)
                                                    End If
                                                    UpdateButtons()
                                                End Sub
@@ -883,6 +886,15 @@ Public Class LogForm
                 _gridReport.Rows(totalIndex).DefaultCellStyle.Font = New Font(_gridReport.Font, FontStyle.Bold)
                 _gridReport.Rows(totalIndex).DefaultCellStyle.BackColor = SystemColors.Control
             End If
+            ' Left to itself the list highlights its first line the moment it first comes on screen, which would
+            ' count as a click on that client. Giving it a place to start from, with nothing highlighted, stops that.
+            If _gridReport.Rows.Count > 0 Then
+                Try
+                    _gridReport.CurrentCell = _gridReport.Rows(0).Cells(0)
+                Catch ex As Exception
+                    ' Then it is put right when the tab comes to the front (see the tabs' handler).
+                End Try
+            End If
             _gridReport.ClearSelection()
             ' The client whose jobs were being looked at stays chosen (after an edit, for one), as long as it still has jobs this month.
             If _reportBilling IsNot Nothing Then
@@ -909,27 +921,38 @@ Public Class LogForm
 
     ''' <summary>
     ''' Lists, under the report, the jobs it is made of: the chosen client's, or the whole month's, newest first.
-    ''' The job that was selected stays selected when it is still there.
+    ''' One job is always highlighted, and that is the one Edit and Delete work on (as on the first tab): the job
+    ''' that was highlighted before when it is still there, otherwise the newest. Which one it is is decided here,
+    ''' not left to the list, which would otherwise pick a row of its own accord at moments of its own choosing.
     ''' </summary>
-    Private Sub ShowReportJobs()
+    Private Sub ShowReportJobs(Optional fromTheTop As Boolean = False)
         Dim item As MonthItem = TryCast(_cboMonth.SelectedItem, MonthItem)
         Dim rows As List(Of JobRecord) = If(_reportRows, New List(Of JobRecord)())
         If _reportBilling IsNot Nothing Then rows = rows.Where(Function(r) String.Equals(r.BillingNumber, _reportBilling, StringComparison.OrdinalIgnoreCase)).ToList()
         rows = rows.OrderByDescending(Function(r) r.PrintedAt).ToList()
 
-        Dim before As JobRecord = If(_gridReportJobs.SelectedRows.Count = 0, Nothing, TryCast(_gridReportJobs.SelectedRows(0).Tag, JobRecord))
+        ' fromTheTop: start with the newest job highlighted, whatever was highlighted before.
+        Dim before As JobRecord = If(fromTheTop OrElse _gridReportJobs.SelectedRows.Count = 0, Nothing, TryCast(_gridReportJobs.SelectedRows(0).Tag, JobRecord))
         _gridReportJobs.Rows.Clear()
         For Each r In rows
             Dim index As Integer = _gridReportJobs.Rows.Add(r.PrintedAt, r.BillingNumber, r.Document, r.Pages, r.ColorText, r.PricePerPage, r.Total, r.UserName)
             _gridReportJobs.Rows(index).Tag = r
         Next
         _gridReportJobs.ClearSelection()
+        Dim pick As DataGridViewRow = Nothing
         If before IsNot Nothing AndAlso before.Id <> 0 Then
-            Dim same As DataGridViewRow = _gridReportJobs.Rows.Cast(Of DataGridViewRow)().FirstOrDefault(Function(row) DirectCast(row.Tag, JobRecord).Id = before.Id)
-            If same IsNot Nothing Then same.Selected = True
+            pick = _gridReportJobs.Rows.Cast(Of DataGridViewRow)().FirstOrDefault(Function(row) DirectCast(row.Tag, JobRecord).Id = before.Id)
         End If
-        ' With a single job there is nothing to choose between: it is selected, and Edit and Delete are ready.
-        If rows.Count = 1 Then _gridReportJobs.Rows(0).Selected = True
+        If pick Is Nothing AndAlso _gridReportJobs.Rows.Count > 0 Then pick = _gridReportJobs.Rows(0)
+        If pick IsNot Nothing Then
+            pick.Selected = True
+            Try
+                ' Also where the arrow keys start from.
+                _gridReportJobs.CurrentCell = pick.Cells(0)
+            Catch ex As Exception
+                ' The highlight above is what counts.
+            End Try
+        End If
 
         Dim monthText As String = If(item Is Nothing, "this month", item.ToString())
         If rows.Count = 0 Then

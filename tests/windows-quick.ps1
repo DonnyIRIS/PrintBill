@@ -1,7 +1,8 @@
 <#
-    A short look at the billing prompt alone, on a real Windows machine, without installing anything: the prompt is
-    shown by the test harness (it is the same window PrintBill shows) and is cancelled in each of the ways a person
-    can cancel it. Started by hand from the workflow (the "quick" box); it never publishes anything.
+    A short look at two windows alone, on a real Windows machine, without installing anything: the billing prompt
+    (shown by the test harness; it is the same window PrintBill shows) is cancelled in each of the ways a person
+    can cancel it, and a job is corrected on the Print Log's Monthly report with Edit and Delete.
+    Started by hand from the workflow (the "quick" box); it never publishes anything.
 #>
 param(
     [Parameter(Mandatory)] [string]$Harness    # tests\UiShots output UiShots.exe
@@ -68,9 +69,33 @@ foreach ($way in 'mouse', 'esc', 'x', 'invoke') {
 }
 Remove-Item Env:PRINTBILL_CHECKS
 
+# The Print Log's Monthly report: a mistake corrected there with Edit and Delete, in the real window.
+Write-Host ""
+Write-Host "=== Correcting a job on the Monthly report"
+try {
+    $reportOut = Join-Path $work 'reportedit.txt'
+    $p = Start-Process -FilePath $Harness -ArgumentList @('reportedit', "`"$(Join-Path $work 'reportedit.db')`"", "`"$reportOut`"", "`"$(Join-Path $shots 'print-log-report-job-chosen.png')`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "correcting a job on the Monthly report did not finish" }
+    $reportSaid = @(Get-Content $reportOut -ErrorAction SilentlyContinue)
+    $reportSaid | Where-Object { $_ -notlike 'RESULT *' } | ForEach-Object { Write-Host "  $_" }
+    Check ($reportSaid.Count -gt 20 -and $reportSaid[-1] -eq 'RESULT ok') "every step was as it should be ($(@($reportSaid | Where-Object { $_ -like 'ok *' }).Count) things looked at, $(@($reportSaid | Where-Object { $_ -like 'NOT OK*' }).Count) not as expected)"
+    # Pictures of the Print Log as Windows draws it.
+    $shotDb = Join-Path $work 'shots.db'
+    foreach ($run in @(@('seed', $shotDb), @('logshot', $shotDb, (Join-Path $shots 'print-log-jobs.png'), 'jobs'), @('logshot', $shotDb, (Join-Path $shots 'print-log-monthly-report.png'), 'report'))) {
+        $p = Start-Process -FilePath $Harness -ArgumentList ($run | ForEach-Object { "`"$_`"" }) -PassThru -WorkingDirectory (Split-Path $Harness)
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "the harness did not finish ($($run[0]))" }
+    }
+    Check ((Test-Path (Join-Path $shots 'print-log-monthly-report.png')) -and (Test-Path (Join-Path $shots 'print-log-jobs.png'))) "pictures of the Print Log were taken"
+} catch {
+    Write-Host "  NOT OK: $($_.Exception.Message)"
+    $script:wrong += "monthly report :: $($_.Exception.Message)"
+}
+
 Write-Host ""
 if ($script:wrong.Count -gt 0) {
     $script:wrong | ForEach-Object { Write-Host "NOT OK: $_" }
     throw "FAILED: $($script:wrong.Count) thing(s) noted above did not hold"
 }
-Write-Host "The quick look at the prompt passed."
+Write-Host "The quick look at the prompt and the Monthly report passed."
