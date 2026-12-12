@@ -211,6 +211,63 @@ Public Module Driver
 
     Private Const WmSetText As UInteger = &HC
     Private Const WmGetText As UInteger = &HD
+    Private Const WmCommand As UInteger = &H111
+    Private Const OwnerOfWindow As UInteger = 4
+    Private Const AnswerYes As Integer = 6
+    Private Const AnswerNo As Integer = 7
+
+    Private Delegate Function EachWindow(window As IntPtr, lParam As IntPtr) As Boolean
+
+    <DllImport("user32.dll")>
+    Private Function EnumWindows(callback As EachWindow, lParam As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function GetWindowThreadProcessId(window As IntPtr, ByRef processId As Integer) As Integer
+    End Function
+
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode)>
+    Private Function GetClassName(window As IntPtr, name As System.Text.StringBuilder, max As Integer) As Integer
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function IsWindowVisible(window As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function IsWindow(window As IntPtr) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function GetDlgItem(dialog As IntPtr, id As Integer) As IntPtr
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Function GetWindow(window As IntPtr, relation As UInteger) As IntPtr
+    End Function
+
+    ''' <summary>The windows a program has on screen (top level, visible).</summary>
+    Private Function TopWindowsOf(processId As Integer) As List(Of IntPtr)
+        Dim found As New List(Of IntPtr)()
+        EnumWindows(Function(window As IntPtr, lParam As IntPtr) As Boolean
+                        Dim owner As Integer = 0
+                        GetWindowThreadProcessId(window, owner)
+                        If owner = processId AndAlso IsWindowVisible(window) Then found.Add(window)
+                        Return True
+                    End Function, IntPtr.Zero)
+        Return found
+    End Function
+
+    Private Function ClassOf(window As IntPtr) As String
+        Dim name As New System.Text.StringBuilder(128)
+        GetClassName(window, name, name.Capacity)
+        Return name.ToString()
+    End Function
+
+    ''' <summary>The message boxes (questions, notices) a program has on screen.</summary>
+    Private Function QuestionBoxes(processId As Integer) As List(Of IntPtr)
+        Return TopWindowsOf(processId).Where(Function(w) ClassOf(w) = "#32770").ToList()
+    End Function
     Private Const BmClick As UInteger = &HF5
 
     Private Function WindowOf(element As AutomationElement) As IntPtr
@@ -327,42 +384,37 @@ Public Module Driver
             If button Is Nothing Then Throw New InvalidOperationException("the " & buttonId & " button was not found")
             ' What the prompt said before the button was pressed: only something new counts as its answer.
             Dim saidBefore As String = statusText()
+            ' The prompt's window and program, noted while it is certainly there.
+            Dim promptHandle As IntPtr = WindowOf(window)
+            Dim processId As Integer = window.Current.ProcessId
             Press(button)
 
             If action = "cancel" OrElse action = "cancelno" Then
                 ' "Cancel this print?" - answered Yes (cancel) or No (cancelno).
+                ' The question is a Windows message box that belongs to the prompt; it is found and answered through Windows itself.
                 Dim clock As Stopwatch = Stopwatch.StartNew()
-                Dim answerButton As AutomationElement = Nothing
-                Dim closedWithoutAsking As Boolean = False
+                Dim box As IntPtr = IntPtr.Zero
                 Do
-                    Try
-                        answerButton = AutomationElement.RootElement.FindFirst(TreeScope.Descendants,
-                            New AndCondition(New PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-                                             New PropertyCondition(AutomationElement.NameProperty, If(action = "cancel", "Yes", "No")),
-                                             New PropertyCondition(AutomationElement.ProcessIdProperty, window.Current.ProcessId)))
-                    Catch ex As ElementNotAvailableException
+                    box = QuestionBoxes(processId).FirstOrDefault(Function(w) GetWindow(w, OwnerOfWindow) = promptHandle)
+                    If box <> IntPtr.Zero Then Exit Do
+                    If Not IsWindow(promptHandle) Then
                         ' The prompt has gone, and no question was ever on screen.
-                        closedWithoutAsking = True
-                    End Try
-                    If answerButton IsNot Nothing OrElse closedWithoutAsking Then Exit Do
+                        File.WriteAllText(outPath, "DONE " & action & " | prompt closed without asking")
+                        Return
+                    End If
                     Thread.Sleep(200)
-                Loop While clock.ElapsedMilliseconds < 10000
-                If closedWithoutAsking Then
-                    File.WriteAllText(outPath, "DONE " & action & " | prompt closed without asking")
-                    Return
+                Loop While clock.ElapsedMilliseconds < 15000
+                If box = IntPtr.Zero Then
+                    Throw New InvalidOperationException("the question ""Cancel this print?"" did not appear; that program has on screen: " &
+                        String.Join("; ", TopWindowsOf(processId).Select(Function(w) ClassOf(w) & " """ & TextOf(w) & """")))
                 End If
-                If answerButton Is Nothing Then Throw New InvalidOperationException("the question ""Cancel this print?"" did not appear")
-                Press(answerButton)
+                Dim answerId As Integer = If(action = "cancel", AnswerYes, AnswerNo)
+                PostMessage(box, WmCommand, New IntPtr(answerId), GetDlgItem(box, answerId))
                 If action = "cancelno" Then
-                    ' The prompt has to be there still.
+                    ' The question has to go and the prompt has to be there still.
                     Thread.Sleep(1500)
-                    Dim still As Boolean
-                    Try
-                        still = window.Current.NativeWindowHandle <> 0 AndAlso ById(window, "print") IsNot Nothing
-                    Catch ex As ElementNotAvailableException
-                        still = False
-                    End Try
-                    File.WriteAllText(outPath, "DONE cancelno | " & If(still, "prompt still open", "prompt closed"))
+                    Dim questionOpen As Boolean = QuestionBoxes(processId).Any(Function(w) GetWindow(w, OwnerOfWindow) = promptHandle)
+                    File.WriteAllText(outPath, "DONE cancelno | " & If(Not IsWindow(promptHandle), "prompt closed", If(questionOpen, "question still open", "prompt still open")))
                     Return
                 End If
             End If
@@ -373,21 +425,14 @@ Public Module Driver
             Dim said As String = ""
             Do
                 Thread.Sleep(250)
-                Try
-                    Dim again As AutomationElement = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                        New AndCondition(New PropertyCondition(AutomationElement.NameProperty, PromptTitle),
-                                         New PropertyCondition(AutomationElement.NativeWindowHandleProperty, window.Current.NativeWindowHandle)))
-                    If again Is Nothing Then
-                        gone = True
-                        Exit Do
-                    End If
-                    said = statusText()
-                    ' A problem is shown on the prompt and it stays open.
-                    If said.Length > 0 AndAlso said <> saidBefore AndAlso Not said.StartsWith("Sending", StringComparison.OrdinalIgnoreCase) Then Exit Do
-                Catch ex As ElementNotAvailableException
+                If Not IsWindow(promptHandle) Then
                     gone = True
                     Exit Do
-                End Try
+                End If
+                Dim now As String = statusText()
+                If now.Length > 0 Then said = now
+                ' A problem is shown on the prompt and it stays open.
+                If said.Length > 0 AndAlso said <> saidBefore AndAlso Not said.StartsWith("Sending", StringComparison.OrdinalIgnoreCase) Then Exit Do
             Loop While waited.ElapsedMilliseconds < 60000
             File.WriteAllText(outPath, "DONE " & action & " | " & If(gone, "prompt closed", "prompt still open") & " | status: " & said)
         Catch ex As Exception

@@ -193,12 +193,14 @@ Public Class PromptForm
         ' A document that has been held for a while (PrintBill was stopped, or nobody answered) says since when,
         ' so that a prompt for something printed days ago is recognised as that.
         Dim notes As New List(Of String)()
-        If job.ReceivedAt > DateTime.MinValue AndAlso (DateTime.Now - job.ReceivedAt).TotalMinutes >= 30 Then
+        Dim heldLong As Boolean = job.ReceivedAt > DateTime.MinValue AndAlso (DateTime.Now - job.ReceivedAt).TotalMinutes >= 30
+        If heldLong Then
             notes.Add("This document was printed on " & job.ReceivedAt.ToString("dddd, MMMM d") & " at " & job.ReceivedAt.ToString("h:mm tt") & " and has been waiting since.")
         End If
         If waitingAfterThis > 0 Then notes.Add(waitingAfterThis.ToString() & If(waitingAfterThis = 1, " more job is", " more jobs are") & " waiting after this one.")
         _lblStatus.Text = String.Join(" ", notes)
-        _lblStatus.ForeColor = SystemColors.GrayText
+        ' "Printed two days ago" is something to notice; "2 more are waiting" is only a remark.
+        _lblStatus.ForeColor = If(heldLong, SystemColors.ControlText, SystemColors.GrayText)
         root.Controls.Add(_lblStatus, 0, 6)
         root.SetColumnSpan(_lblStatus, 2)
 

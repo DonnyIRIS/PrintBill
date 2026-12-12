@@ -489,6 +489,13 @@ Public Module Shots
                         .Id = 1, .PrintedAt = New DateTime(2026, 12, 8, 9, 30, 0), .Document = "Office memo.docx",
                         .BillingNumber = Pricing.NoChargeBillingNumber, .Pages = 12, .IsColor = True, .PricePerPage = 0D, .Total = 0D}
                     Application.Run(New EditRecordForm(free, settings))
+                Case "prompt-old"
+                    ' A document that has been held for two days (PrintBill was stopped, or nobody answered), with one more waiting.
+                    Dim held As New HeldJob() With {
+                        .Id = "x", .DataPath = dbPath, .Document = "Engagement letter - Hartwell.docx", .WindowsPages = 3, .WindowsColor = False,
+                        .ReceivedAt = DateTime.Now.AddDays(-2).Date.AddHours(14).AddMinutes(14), .Analysis = New JobAnalysis()}
+                    Application.Run(New PromptForm(held, settings, s.RecentBillingNumbers(25), s.GetClientNames(), 1,
+                        Sub(j As HeldJob, p As Action(Of Long, Long)) Return))
                 Case "prompt-nohint"
                     Dim job As New HeldJob() With {
                         .Id = "x", .DataPath = dbPath, .Document = "", .WindowsPages = 0,
