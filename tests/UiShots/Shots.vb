@@ -494,8 +494,12 @@ Public Module Shots
                     Dim held As New HeldJob() With {
                         .Id = "x", .DataPath = dbPath, .Document = "Engagement letter - Hartwell.docx", .WindowsPages = 3, .WindowsColor = False,
                         .ReceivedAt = DateTime.Now.AddDays(-2).Date.AddHours(14).AddMinutes(14), .Analysis = New JobAnalysis()}
-                    Application.Run(New PromptForm(held, settings, s.RecentBillingNumbers(25), s.GetClientNames(), 1,
-                        Sub(j As HeldJob, p As Action(Of Long, Long)) Return))
+                    ' Shown the way PrintBill shows it (as a dialog), so that its buttons behave as they do there.
+                    Using asked As New PromptForm(held, settings, s.RecentBillingNumbers(25), s.GetClientNames(), 1,
+                                                  Sub(j As HeldJob, p As Action(Of Long, Long)) Return)
+                        Dim answer As DialogResult = asked.ShowDialog()
+                        Console.WriteLine("RESULT " & answer.ToString() & " discarded=" & asked.Discarded.ToString())
+                    End Using
                 Case "prompt-nohint"
                     Dim job As New HeldJob() With {
                         .Id = "x", .DataPath = dbPath, .Document = "", .WindowsPages = 0,

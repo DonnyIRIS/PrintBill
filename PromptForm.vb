@@ -382,6 +382,8 @@ Public Class PromptForm
     End Function
 
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
+        ' For the automatic checks only: how Windows says the prompt is being closed.
+        If TestHooks.Enabled Then ActivityLog.Add("Check: the prompt is closing (" & e.CloseReason.ToString() & ", " & DialogResult.ToString() & ").")
         If _busy Then
             e.Cancel = True
         ElseIf Not _printed AndAlso Not _shuttingDown AndAlso (e.CloseReason = CloseReason.UserClosing OrElse e.CloseReason = CloseReason.None) Then

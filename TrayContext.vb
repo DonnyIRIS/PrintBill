@@ -149,6 +149,8 @@ Public Class TrayContext
         _tray.Icon = Ui.AppIcon()
         _tray.ContextMenuStrip = menu
         _tray.Visible = True
+        ' A problem in one of the windows is said in a note near the clock (see CrashGuard).
+        CrashGuard.Tell = Sub(text As String) Balloon(text, ToolTipIcon.Warning)
         AddHandler _tray.MouseClick, Sub(sender As Object, e As MouseEventArgs)
                                          If e.Button = MouseButtons.Left Then ShowLog()
                                      End Sub
@@ -448,6 +450,7 @@ Public Class TrayContext
                         _hold.Remove(job)
                     ElseIf prompt.Discarded Then
                         _hold.Remove(job)
+                        ActivityLog.Add("Cancelled at the prompt: """ & job.DisplayName & """ (not printed, nothing logged).")
                     Else
                         ' Closed because PrintBill is shutting down: the job stays held for next time.
                         keepHeld = True

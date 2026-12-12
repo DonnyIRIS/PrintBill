@@ -12,8 +12,8 @@ Imports System.Windows.Forms
 ''' <summary>
 ''' What PrintBill does when something goes wrong that nothing else caught.
 '''
-''' On the screen side (a window, a timer) the problem is written to the activity log and shown once;
-''' PrintBill carries on. Anywhere else Windows ends the program, so the problem is written down and
+''' On the screen side (a window, a timer) the problem is written to the activity log and said once in a
+''' note near the clock; PrintBill carries on. Anywhere else Windows ends the program, so the problem is written down and
 ''' PrintBill starts itself again, unless it has already done so three times in the last ten minutes.
 ''' </summary>
 Public NotInheritable Class CrashGuard
@@ -29,8 +29,13 @@ Public NotInheritable Class CrashGuard
     ''' <summary>After this many restarts within the window PrintBill stays stopped, so a fault that repeats cannot loop.</summary>
     Public Const MaxRestarts As Integer = 3
 
-    Private Shared _showing As Boolean
     Private Shared _lastShown As DateTime = DateTime.MinValue
+
+    ''' <summary>
+    ''' How a problem is said on screen: set by the running PrintBill to a note near the clock. A note does not
+    ''' wait for anybody, so PrintBill goes on asking about print jobs whether or not someone has read it.
+    ''' </summary>
+    Public Shared Property Tell As Action(Of String)
 
     Private Shared ReadOnly Property RestartsPath As String
         Get
@@ -53,22 +58,21 @@ Public NotInheritable Class CrashGuard
     End Function
 
     ''' <summary>
-    ''' A problem in a window or a timer. Written down every time; shown at most once a minute and never
-    ''' while an earlier message is still on screen (a timer that fails every few seconds must not bury the
-    ''' screen in messages).
+    ''' A problem in a window or a timer. Written down every time; said on screen at most once a minute (a timer
+    ''' that fails every few seconds must not bury the screen in notes). It is a note, not a message that has to
+    ''' be answered: a message would stand in the way of the next billing prompt until somebody pressed OK.
     ''' </summary>
     Public Shared Sub OnScreenProblem(ex As Exception)
         ActivityLog.Add("Problem: " & Describe(ex))
-        If _showing OrElse (DateTime.Now - _lastShown).TotalSeconds < 60 Then Return
-        _showing = True
+        If (DateTime.Now - _lastShown).TotalSeconds < 60 Then Return
         _lastShown = DateTime.Now
         Try
-            MessageBox.Show("PrintBill ran into a problem: " & If(ex Is Nothing, "unknown", ex.Message) & Environment.NewLine & Environment.NewLine &
-                            "It is still running, and held print jobs are safe. If this keeps happening, open Check Printing from the PrintBill icon and send its report.",
-                            "PrintBill", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Dim say As Action(Of String) = Tell
+            If say IsNot Nothing Then
+                say("PrintBill ran into a problem: " & If(ex Is Nothing, "unknown", ex.Message) &
+                    " It is still running, and held print jobs are safe. If this keeps happening, open Check Printing from the PrintBill icon and send its report.")
+            End If
         Catch
-        Finally
-            _showing = False
         End Try
     End Sub
 

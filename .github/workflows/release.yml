@@ -13,6 +13,11 @@ on:
       - '**.md'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      quick:
+        description: 'Type yes for only a short look at the billing prompt on Windows (nothing is published)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -84,11 +89,18 @@ jobs:
       # and a printer use it (a document is printed, the prompt is answered on screen, a stand-in printer receives it).
       # A failure here stops the release, so a version that cannot install, update itself or print never reaches a PC.
       - name: Check install, self-update and printing on Windows
+        if: ${{ inputs.quick == '' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN -OldExe "$env:RUNNER_TEMP\printbill-old\PrintBill.exe"
+
+      # Started by hand with "quick": only the billing prompt, cancelled in each way a person can cancel it.
+      - name: A short look at the billing prompt on Windows
+        if: ${{ inputs.quick != '' }}
+        shell: pwsh
+        run: ./tests/windows-quick.ps1 -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe)
 
       # What was on the screen during the checks (the billing prompt, the message when the printer is off).
       - name: Keep the pictures taken during the checks
@@ -102,7 +114,7 @@ jobs:
 
       # Only main publishes. A run started by hand on another branch builds and checks, and stops here.
       - name: Publish the release
-        if: github.ref == 'refs/heads/main'
+        if: ${{ github.ref == 'refs/heads/main' && inputs.quick == '' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

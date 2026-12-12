@@ -176,16 +176,61 @@ Public Module Driver
 
     Private Const PromptTitle As String = "PrintBill - billing number needed"
 
+    <DllImport("user32.dll", CharSet:=CharSet.Unicode)>
+    Private Function GetWindowText(window As IntPtr, text As System.Text.StringBuilder, max As Integer) As Integer
+    End Function
+
+    ''' <summary>The caption of a window on screen, as Windows keeps it (asking this never waits on the window's program).</summary>
+    Private Function CaptionOf(window As IntPtr) As String
+        Dim text As New System.Text.StringBuilder(256)
+        GetWindowText(window, text, text.Capacity)
+        Return text.ToString()
+    End Function
+
+    ''' <summary>
+    ''' The billing prompt that is on screen. It is looked for among all windows on screen by its caption, whatever
+    ''' window it belongs to (a prompt that comes up while a message is showing belongs to that message's window).
+    ''' </summary>
     Private Function FindPrompt(timeoutMs As Integer) As AutomationElement
         Dim clock As Stopwatch = Stopwatch.StartNew()
         Do
-            Dim found As AutomationElement = AutomationElement.RootElement.FindFirst(TreeScope.Children,
-                New PropertyCondition(AutomationElement.NameProperty, PromptTitle))
-            If found IsNot Nothing Then Return found
+            Dim handle As IntPtr = IntPtr.Zero
+            EnumWindows(Function(window As IntPtr, lParam As IntPtr) As Boolean
+                            If IsWindowVisible(window) AndAlso CaptionOf(window) = PromptTitle Then
+                                handle = window
+                                Return False
+                            End If
+                            Return True
+                        End Function, IntPtr.Zero)
+            If handle <> IntPtr.Zero Then
+                Try
+                    Return AutomationElement.FromHandle(handle)
+                Catch
+                    ' Gone again in this instant: look once more.
+                End Try
+            End If
             Thread.Sleep(200)
         Loop While clock.ElapsedMilliseconds < timeoutMs
         Return Nothing
     End Function
+
+    <DllImport("user32.dll")>
+    Private Function SetCursorPos(x As Integer, y As Integer) As Boolean
+    End Function
+
+    <DllImport("user32.dll")>
+    Private Sub mouse_event(flags As UInteger, dx As UInteger, dy As UInteger, data As UInteger, extra As UIntPtr)
+    End Sub
+
+    ''' <summary>Clicks the middle of something on screen with the mouse, as a person does.</summary>
+    Private Sub ClickWithMouse(target As AutomationElement)
+        Dim where As System.Windows.Rect = target.Current.BoundingRectangle
+        SetCursorPos(CInt(where.X + where.Width / 2), CInt(where.Y + where.Height / 2))
+        Thread.Sleep(150)
+        mouse_event(2UI, 0UI, 0UI, 0UI, UIntPtr.Zero)
+        Thread.Sleep(60)
+        mouse_event(4UI, 0UI, 0UI, 0UI, UIntPtr.Zero)
+    End Sub
 
     Private Function ById(window As AutomationElement, id As String) As AutomationElement
         Dim found As AutomationElement = window.FindFirst(TreeScope.Descendants, New PropertyCondition(AutomationElement.AutomationIdProperty, id))
@@ -338,6 +383,12 @@ Public Module Driver
     ''' Writes "DONE ..." with what the prompt said, or "FAILED reason".
     ''' </summary>
     Public Sub Answer(outPath As String, billing As String, kind As String, action As String, waitSeconds As Integer)
+        ' "cancel-mouse", "cancelno-esc", "cancel-x": the same, but pressed with the mouse, the Esc key or the X in the corner.
+        Dim how As String = ""
+        If action.Contains("-") Then
+            how = action.Substring(action.IndexOf("-"c) + 1)
+            action = action.Substring(0, action.IndexOf("-"c))
+        End If
         Try
             Dim window As AutomationElement = FindPrompt(waitSeconds * 1000)
             If window Is Nothing Then
@@ -379,7 +430,7 @@ Public Module Driver
                 End If
             End If
 
-            Dim buttonId As String = If(action = "cancel", "cancel", "print")
+            Dim buttonId As String = If(action.StartsWith("cancel"), "cancel", "print")
             Dim button As AutomationElement = ById(window, buttonId)
             If button Is Nothing Then Throw New InvalidOperationException("the " & buttonId & " button was not found")
             ' What the prompt said before the button was pressed: only something new counts as its answer.
@@ -387,7 +438,21 @@ Public Module Driver
             ' The prompt's window and program, noted while it is certainly there.
             Dim promptHandle As IntPtr = WindowOf(window)
             Dim processId As Integer = window.Current.ProcessId
-            Press(button)
+            Select Case how
+                Case "mouse"
+                    ' The button is clicked with the mouse.
+                    ClickWithMouse(button)
+                Case "esc"
+                    ' The Esc key, typed into the billing number box.
+                    Dim typedInto As IntPtr = WindowOf(ById(window, "billing"))
+                    PostMessage(typedInto, &H100UI, New IntPtr(&H1B), New IntPtr(&H10001))
+                    PostMessage(typedInto, &H101UI, New IntPtr(&H1B), New IntPtr(&HC0010001))
+                Case "x"
+                    ' The X in the corner of the prompt.
+                    PostMessage(promptHandle, &H112UI, New IntPtr(&HF060), IntPtr.Zero)
+                Case Else
+                    Press(button)
+            End Select
 
             If action = "cancel" OrElse action = "cancelno" Then
                 ' "Cancel this print?" - answered Yes (cancel) or No (cancelno).

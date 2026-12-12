@@ -268,7 +268,7 @@ PrintBill watches the two places a job can get stuck: the Billing Printer's queu
 ## When something goes wrong with PrintBill itself
 
 - **PrintBill stops unexpectedly.** The cause is written to `activity-log.txt` and PrintBill starts itself again within a few seconds. Jobs that were waiting for a billing number are kept and asked about again. If it stops three times within ten minutes it stays stopped, so that a fault that repeats cannot loop; start it from the **PrintBill Log** icon.
-- **A window runs into a problem.** The problem is written to `activity-log.txt` and shown once; PrintBill carries on receiving and printing.
+- **A window runs into a problem.** The problem is written to `activity-log.txt` and said in a note near the clock (a note, not a message that has to be answered, so the next billing prompt is not held up); PrintBill carries on receiving and printing.
 - **The print log cannot be read (a damaged file).** PrintBill still starts: the damaged file is kept next to the database as `PrintBill.db.damaged-<date and time>`, a new print log is begun, and a notice says so. Nothing is deleted.
 - **PrintBill cannot receive print jobs because the port is in use.** It keeps trying every few seconds and says who has the port: another person signed in to the same PC whose PrintBill started first (it clears when that person signs out), another program (by name), or a program that has already ended (restart PrintBill, then the PC). **Check Printing** shows the same.
 - **The port stops answering while PrintBill runs.** PrintBill notices, opens it again and writes that down.
