@@ -260,7 +260,8 @@ Public Module GuideShots
             ' Edit record, for the job that is highlighted there.
             If list.SelectedRows.Count > 0 Then
                 Using edit As New EditRecordForm(DirectCast(list.SelectedRows(0).Tag, JobRecord), settings)
-                    Place(edit, 420, 260)
+                    ' Beside the Print Log, over the plain sheet, so that nothing of the window behind shows at its edges.
+                    Place(edit, Math.Min(1320, System.Windows.Forms.Screen.PrimaryScreen.Bounds.Width - 380), 110)
                     Settle(500)
                     SnapForm(edit, "edit-record")
                 End Using

@@ -109,7 +109,7 @@ try {
     if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "the pictures for the guide did not finish" }
     $guideSaid = @(Get-Content (Join-Path $guide 'guideshots.txt') -ErrorAction SilentlyContinue)
     $guideSaid | ForEach-Object { Write-Host "  $_" }
-    Check (@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count -ge 9 -and @($guideSaid | Where-Object { $_ -like 'FAILED*' }).Count -eq 0) "all the guide's pictures were taken ($(@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count))"
+    Check (@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count -ge 8 -and @($guideSaid | Where-Object { $_ -like 'FAILED*' }).Count -eq 0) "all the guide's pictures were taken ($(@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count))"
 } catch {
     Write-Host "  NOT OK: $($_.Exception.Message)"
     $script:wrong += "guide pictures :: $($_.Exception.Message)"

@@ -4,6 +4,8 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <RootNamespace>UiShots</RootNamespace>
+    <!-- The same icon as PrintBill itself: its windows take their title-bar icon from the program that shows them. -->
+    <ApplicationIcon>..\..\app.ico</ApplicationIcon>
     <StartupObject>UiShots.Shots</StartupObject>
     <MyType>Empty</MyType>
     <OptionStrict>On</OptionStrict>
