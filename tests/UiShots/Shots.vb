@@ -237,6 +237,10 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "fakegithub"
+                    ' A stand-in for GitHub on the build machine, offering one PrintBill.exe as the newest release:
+                    ' fakegithub <db, unused> <output file> <store:THUMBPRINT or pfx:FILE> <port> <owner/name> <version> <PrintBill.exe> <stop file> [API address]
+                    StandInGitHub.Run(args(2), args(3), Integer.Parse(args(4)), args(5), args(6), args(7), args(8), If(args.Length > 9, args(9), UpdateCheck.GitHubApi))
                 Case "fakeprinter"
                     ' A stand-in printer: fakeprinter <db, unused> <output file> <port> <folder> <stop file>
                     Driver.FakePrinter(args(2), Integer.Parse(args(3)), args(4), args(5))

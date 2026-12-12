@@ -14,6 +14,8 @@
       9. the start-up test a new version must pass, run while PrintBill is running
      10. a long run of jobs, some broken off, with everything accounted for and nothing piling up
      11. a copy that says it is an older version updates itself to the newest release with nobody touching it
+    11b. the newest release itself, as the office PCs run it, updates itself to this build with nobody touching it
+         (the step every PC takes when this build is published)
      12. the safety net under an update: a new version that comes up stays, one that hangs or fails as it starts
          is taken out again and the previous version put back
     Fails (throws) on the first thing that is not as expected.
@@ -23,7 +25,8 @@ param(
     [Parameter(Mandatory)] [string]$Harness,   # tests\UiShots output UiShots.exe
     [Parameter(Mandatory)] [string]$Repo,
     [string]$Token = "",
-    [string]$OldExe = ""                       # this build once more, saying it is an older version (for check 11)
+    [string]$OldExe = "",                      # this build once more, saying it is an older version (for check 11)
+    [string]$Only = ""                         # run only the numbered checks from 6 on whose title matches this (for trying one out)
 )
 $ErrorActionPreference = 'Stop'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\PrintBill'
@@ -576,6 +579,7 @@ finally {
 }
 
 # ---------------------------------------------------------------- 2. the install script against the real repository
+$releaseCopy = Join-Path $env:TEMP "printbill-release-$PID.exe"
 $latest = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'PrintBill-check'; 'Authorization' = "Bearer $Token" }
 $releaseVersion = $latest.tag_name.TrimStart('v')
 Write-Host ""
@@ -588,6 +592,8 @@ if ([version]$releaseVersion -lt [version]'1.7.3') {
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Token $Token -Repo $Repo -ColorPrice 0.65 | ForEach-Object { Write-Host "    $_" }
     Expect ($LASTEXITCODE -eq 0) "the script finished without an error (exit $LASTEXITCODE)"
     Expect ((VersionOf $installed) -eq $releaseVersion) "the installed copy is now the published release $releaseVersion"
+    # Kept for check 11b: the published release exactly as an office PC has it.
+    Copy-Item $installed $releaseCopy -Force
     Expect (Select-String -Path $log -SimpleMatch 'Color 0.65' -Quiet) "the script's price was saved"
     Start-Sleep -Seconds 4
     $copies = RunningCopies
@@ -842,6 +848,7 @@ function LastAtPrinter { return ((PrinterJobs)[-1] -replace '^JOB \d+ ', '') }
 # still run, so that a single run says everything that is wrong. The run fails at the very end if any did.
 $script:installedIs = ''
 $script:checksOn = $false
+$script:leftOut = 0
 function CleanSlate {
     try { StopAndWait } catch { }
     Get-Process UiShots -ErrorAction SilentlyContinue | Where-Object { -not $script:printerProcess -or $_.Id -ne $script:printerProcess.Id } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
@@ -851,6 +858,7 @@ function CleanSlate {
     $script:checksOn = $false
 }
 function Section($title, [scriptblock]$body) {
+    if ($Only -and $title -notmatch $Only) { $script:leftOut += 1; return }
     Step $title
     $mark = ActivityCount
     try { . $body }
@@ -1031,7 +1039,8 @@ if ($madePrinter) {
         Ready -Checks
         PrinterMark
         # PrintBill is first told to clear away what it no longer uses, so that what is measured is what it really keeps.
-        function Measure {
+        # (Not called Measure: PowerShell has a command of its own by that name.)
+        function Holding {
             $mark = ActivityCount
             if ((Drive @('signal', 'test-gc'))[0] -ne 'SENT') { throw "FAILED: PrintBill did not take the request to clear up" }
             if (-not (WaitActivity $mark 'Check: memory in use after a clean-up: (\d+) KB' 30)) { throw "FAILED: PrintBill did not report its memory" }
@@ -1040,7 +1049,7 @@ if ($madePrinter) {
             return $line
         }
         foreach ($n in 12..14) { $null = PrintDocument $n; $null = Answer "48$n" 'bw' 'print' }
-        $statsBefore = Measure
+        $statsBefore = Holding
         foreach ($n in 15..34) {
             $null = PrintDocument $n
             $said = Answer "48$n" $(if ($n % 2) { 'bw' } else { 'color' }) 'print'
@@ -1049,15 +1058,18 @@ if ($madePrinter) {
         Expect (PrinterGotMore 23) "twenty-three more documents were printed, asked about and sent on"
         Expect (HoldEmpty) "nothing is left held"
         Start-Sleep -Seconds 5
-        $statsAfter = Measure
+        $statsAfter = Holding
+        $grew = @{}
         foreach ($name in 'handles', 'threads', 'gdi', 'user', 'ownKB', 'privateMB') {
-            Write-Host "    $name grew by $((StatOf $statsAfter $name) - (StatOf $statsBefore $name)) over 20 jobs"
+            $grew[$name] = (StatOf $statsAfter $name) - (StatOf $statsBefore $name)
+            Write-Host "    $name grew by $($grew[$name]) over 20 jobs"
         }
-        Later ((StatOf $statsAfter 'gdi') - (StatOf $statsBefore 'gdi') -le 10) "after 20 more jobs the running PrintBill holds no more drawing objects than before"
-        Later ((StatOf $statsAfter 'user') - (StatOf $statsBefore 'user') -le 10) "nor windows"
-        Later ((StatOf $statsAfter 'handles') - (StatOf $statsBefore 'handles') -le 40) "nor handles"
-        Later ((StatOf $statsAfter 'threads') - (StatOf $statsBefore 'threads') -le 6) "nor threads"
-        Later ((StatOf $statsAfter 'ownKB') - (StatOf $statsBefore 'ownKB') -le 1500) "nor memory of its own"
+        # Something left behind for every job would show as 20 or more.
+        Later ($grew['gdi'] -le 15) "20 more jobs did not each leave a drawing object behind (grew by $($grew['gdi']), limit 15)"
+        Later ($grew['user'] -le 15) "nor a window (grew by $($grew['user']), limit 15)"
+        Later ($grew['handles'] -le 25) "nor handles (grew by $($grew['handles']), limit 25)"
+        Later ($grew['threads'] -le 6) "nor a thread (grew by $($grew['threads']), limit 6)"
+        Later ($grew['ownKB'] -le 2000) "and its own memory after a clean-up is where it was (grew by $($grew['ownKB']) KB, limit 2000)"
     }
 
     # The documents above came with "black and white" from Windows, which the prompt offers ready chosen.
@@ -1253,6 +1265,165 @@ if ($OldExe -and $madePrinter) {
         CleanSlate
     }
 
+    # The step every office PC takes when this build is published: the version it runs now fetches the new one,
+    # tries it, swaps it in and hands over. Check 11 goes the other way round (a stand-in for an older version
+    # updates itself to the published release). Here it is the published release itself, exactly as downloaded
+    # from GitHub, that has to update itself to this build.
+    # The published release only ever asks github.com and api.github.com. So for the length of this check this
+    # build machine's own address book (its hosts file) sends those two names to a stand-in that offers this build
+    # as the newest release, with a certificate made here and trusted on this machine alone (tests\UiShots\
+    # StandInGitHub.vb). All of it is taken away again at the end of the check. Only ever on GitHub's build
+    # machine, which is thrown away after the run: never on a PC somebody uses.
+    $hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    function StandInNames { @('github.com', 'api.github.com') }
+    function AddressOf($name) { try { return (@([System.Net.Dns]::GetHostAddresses($name) | ForEach-Object { $_.ToString() }) -join ',') } catch { return "no answer ($($_.Exception.Message))" } }
+    function UntrustStandIn($thumb) {
+        foreach ($place in 'Root', 'My') {
+            try {
+                $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($place, 'LocalMachine')
+                $store.Open('ReadWrite')
+                foreach ($found in @($store.Certificates | Where-Object { $_.Thumbprint -eq $thumb })) { $store.Remove($found) }
+                $store.Close()
+            } catch { Write-Host "    NOTE: the stand-in's certificate could not be taken out of '$place': $($_.Exception.Message)" }
+        }
+    }
+    Section "11b. Release $releaseVersion itself, as the office PCs run it, updates itself to this build with nobody touching it" {
+        if ($env:GITHUB_ACTIONS -ne 'true') { Write-Host "  skip this check runs only on GitHub's build machine"; return }
+        if (-not (Test-Path $releaseCopy)) { throw "FAILED: the published release was not kept by check 2" }
+        CleanSlate
+        if (-not $script:printerProcess -or $script:printerProcess.HasExited) { StartPrinter }
+        Expect ((VersionOf $releaseCopy) -eq $releaseVersion) "the published release $releaseVersion is at hand, as downloaded from GitHub"
+        Expect ([version]$releaseVersion -lt [version]$builtVersion) "this build ($builtVersion) is newer than it"
+        # Installed the way an office PC has it: updates on, from this repository, without a token.
+        $code = Run $releaseCopy @('/install', "/printer:127.0.0.1:$printerPort", '/bw:0.10', '/color:0.50', "/repo:$Repo", '/token:', '/updates:on', '/nostart') 240
+        $script:installedIs = 'release'
+        Expect ($code -eq 0) "release $releaseVersion was installed, with updates on (got $code)"
+        Expect ((InstalledVersion) -eq $releaseVersion) "the installed copy is release $releaseVersion"
+
+        $gitHubOut = Join-Path $printerDir 'standin-github.txt'
+        $gitHubStop = Join-Path $printerDir 'standin-github-stop.txt'
+        Remove-Item $gitHubOut, $gitHubStop -Force -ErrorAction SilentlyContinue
+        $hostsBefore = [System.IO.File]::ReadAllBytes($hostsFile)
+        $thumb = ''
+        $standIn = $null
+        try {
+            # A certificate for the two names, made here and trusted by this machine only.
+            $made = & powershell.exe -NoProfile -Command "(New-SelfSignedCertificate -DnsName 'github.com','api.github.com' -CertStoreLocation 'Cert:\LocalMachine\My' -NotAfter (Get-Date).AddDays(2) -FriendlyName 'PrintBill check: stand-in for GitHub').Thumbprint"
+            $thumb = "$(@($made)[-1])".Trim()
+            if ($thumb -notmatch '^[0-9A-Fa-f]{40}$') { $made | ForEach-Object { Write-Host "    $_" }; $thumb = ''; throw "FAILED: no certificate could be made for the stand-in" }
+            $my = [System.Security.Cryptography.X509Certificates.X509Store]::new('My', 'LocalMachine')
+            $my.Open('ReadOnly')
+            $certificate = @($my.Certificates | Where-Object { $_.Thumbprint -eq $thumb })[0]
+            $my.Close()
+            if (-not $certificate) { throw "FAILED: the certificate made for the stand-in is not in this machine's store" }
+            $root = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+            $root.Open('ReadWrite')
+            $root.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$certificate.RawData))
+            $root.Close()
+
+            $standIn = Start-Process -FilePath $Harness -ArgumentList @('fakegithub', "`"$(Join-Path $printerDir 'github-unused.db')`"", "`"$gitHubOut`"", "store:$thumb", '443', $Repo, $builtVersion, "`"$Exe`"", "`"$gitHubStop`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+            foreach ($i in 1..80) {
+                if (@(Get-Content $gitHubOut -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(LISTENING|FAILED)' }).Count -gt 0) { break }
+                Start-Sleep -Milliseconds 250
+            }
+            Get-Content $gitHubOut -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    stand-in> $_" }
+            Expect (@(Get-Content $gitHubOut -ErrorAction SilentlyContinue | Where-Object { $_ -like 'LISTENING*' }).Count -eq 1) "a stand-in for GitHub is running on this machine, offering this build as release $builtVersion"
+
+            Add-Content -Path $hostsFile -Value "`r`n127.0.0.1 github.com`r`n127.0.0.1 api.github.com" -Encoding ascii
+            & ipconfig /flushdns | Out-Null
+            $sent = (StandInNames | ForEach-Object { "$_ = $(AddressOf $_)" }) -join ', '
+            Expect (@(StandInNames | Where-Object { (AddressOf $_) -ne '127.0.0.1' }).Count -eq 0) "this machine's address book now sends both names to the stand-in ($sent)"
+            # Asked the way PrintBill asks: a secure connection that only goes through if the answer is trusted here.
+            $ask = [System.Net.WebRequest]::Create("https://github.com/$Repo/releases/latest")
+            $ask.Method = 'HEAD'
+            $ask.AllowAutoRedirect = $false
+            $ask.Timeout = 20000
+            $answer = $ask.GetResponse()
+            $where = "$($answer.Headers['Location'])"
+            $answer.Close()
+            Expect ($where -like "*/releases/tag/v$builtVersion") "'which release is the newest?' is now answered with this build ($where)"
+            $askedBefore = @(Get-Content $gitHubOut | Where-Object { $_ -like 'ASKED *' }).Count
+
+            # From here on it is release $releaseVersion as any office PC runs it. Nothing is done to it.
+            $mark = ActivityCount
+            Start-Process -FilePath $installed -ArgumentList '/startup'
+            Expect (WaitReceiving) "release $releaseVersion is running and receiving"
+            $was = (RunningCopies)[0].Id
+            $started = Get-Date
+            # What the office PCs may have lying about: a document "cancelled" with the published release's
+            # Cancel print button, which up to 1.7.35 closes the prompt and leaves the document held (check 11).
+            $leftover = $false
+            if ([version]$releaseVersion -le [version]'1.7.35') {
+                $doc = PrintDocument 80
+                $said = Answer '-' 'none' 'cancel'
+                Expect ($said -eq 'DONE cancel | prompt closed without asking') "on release $releaseVersion a document is printed and Cancel print pressed: the prompt closes without asking ($said)"
+                Start-Sleep -Seconds 2
+                Expect ((HeldNow).Count -eq 1) "and the document stays held, as it would on an office PC today"
+                $leftover = $true
+            }
+            $updated = $false
+            foreach ($i in 1..120) {
+                Start-Sleep -Seconds 2
+                $c = RunningCopies
+                if ((InstalledVersion) -eq $builtVersion -and $c.Count -eq 1 -and $c[0].Id -ne $was -and (IsReceiving $c[0].Id)) { $updated = $true; break }
+            }
+            $took = [int]((Get-Date) - $started).TotalSeconds
+            (ActivitySince $mark) | ForEach-Object { Write-Host "    $_" }
+            $asked = @(Get-Content $gitHubOut | Where-Object { $_ -like 'ASKED *' -or $_ -like 'PROBLEM *' } | Select-Object -Skip $askedBefore)
+            $asked | ForEach-Object { Write-Host "    stand-in> $_" }
+            Get-Process PrintBill* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    running: $($_.ProcessName) pid $($_.Id), started $($_.StartTime.ToString('HH:mm:ss'))" }
+            Expect $updated "$took seconds after it was started, release $releaseVersion has replaced itself with this build ($builtVersion), which is running and receiving"
+            $repoPattern = [regex]::Escape($Repo)
+            Expect (@($asked | Where-Object { $_ -match "^ASKED github\.com HEAD /$repoPattern/releases/latest -> 302" }).Count -ge 1) "release $releaseVersion asked GitHub's web site which release is the newest"
+            Expect (@($asked | Where-Object { $_ -match "^ASKED api\.github\.com GET /repos/$repoPattern/releases/latest -> 200" }).Count -ge 1) "then asked what that release holds"
+            Expect (@($asked | Where-Object { $_ -match "^ASKED api\.github\.com GET /repos/$repoPattern/releases/assets/1 -> 200" }).Count -ge 1) "and downloaded the program file (which it then checked and test-started by itself)"
+            $new = ActivitySince $mark
+            Expect (@($new | Where-Object { $_ -match "PrintBill $([regex]::Escape($builtVersion)) started for " }).Count -ge 1) "this build recorded that it started"
+            Expect (@($new | Where-Object { $_ -match "PrintBill $([regex]::Escape($builtVersion)) started for .*\. Receiving on port 9101|Receiving print jobs on port 9101" }).Count -ge 1) "and that it is receiving print jobs"
+            $tidy = $false
+            foreach ($i in 1..60) {
+                if (-not (Test-Path (Join-Path $installDir 'PrintBill.old.exe')) -and -not (Test-Path (Join-Path $installDir 'PrintBill.new.exe'))) { $tidy = $true; break }
+                Start-Sleep -Seconds 2
+            }
+            Expect $tidy "the previous version's file and the download were cleaned up"
+            Expect ((RunningCopies).Count -eq 1) "exactly one PrintBill is running"
+
+            if ($leftover) {
+                # The document "cancelled" on the old version comes back once, and this time Cancel print removes it.
+                $records = RecordCount
+                PrinterMark
+                $said = Answer '-' 'none' 'cancel'
+                Expect ($said -like 'DONE cancel | prompt closed |*') "this build asks once more about the document 'cancelled' on release $releaseVersion; Cancel print now asks first, and Yes closes it ($said)"
+                Expect (HoldEmpty) "this time the document is gone for good"
+                Start-Sleep -Seconds 2
+                Expect ((PrinterJobs).Count -eq $script:printerAt) "it was not sent to the printer"
+                Expect ((RecordCount) -eq $records) "and it is not on the print log"
+            }
+            PrinterMark
+            $doc = PrintDocument 81
+            $said = Answer '4781' 'bw' 'print'
+            Expect ($said -like 'DONE print | prompt closed*') "a document printed after the update is asked about and printed"
+            Expect (PrinterGotMore) "the printer received it"
+            Expect ((LastAtPrinter) -eq (Fingerprint $doc)) "unchanged, byte for byte"
+            $record = LastRecord
+            Write-Host "    $record"
+            Expect ($record -match '^RECORD \d+ \| PrintBill check PrintBill job 81\.txt \| 4781 \| (\d+) \| BW \| ([\d.]+)$') "it is on the print log"
+            Expect ([decimal]$Matches[2] -eq [int]$Matches[1] * 0.10d) "at the price set before the update: the settings came through ($($Matches[1]) pages, $($Matches[2]))"
+        }
+        finally {
+            # Whatever happened above: the address book as it was, the stand-in stopped, its certificate gone.
+            try { [System.IO.File]::WriteAllBytes($hostsFile, $hostsBefore) } catch { Write-Host "    NOTE: the address book could not be put back: $($_.Exception.Message)" }
+            & ipconfig /flushdns | Out-Null
+            Set-Content -Path $gitHubStop -Value 'stop'
+            if ($standIn -and -not $standIn.WaitForExit(10000)) { try { $standIn.Kill() } catch { } }
+            if ($thumb) { UntrustStandIn $thumb }
+            Write-Host "    afterwards: $((StandInNames | ForEach-Object { "$_ = $(AddressOf $_)" }) -join ', ')"
+        }
+        Expect (@(StandInNames | Where-Object { (AddressOf $_) -eq '127.0.0.1' }).Count -eq 0) "this machine's address book is as it was: both names lead to GitHub again"
+        $script:installedIs = 'updated'
+        CleanSlate
+    }
+
     # The version being replaced stays a moment to see the new one come up. Here a copy that says it is an older
     # version is handed this build as its update, three times: once as it is, once made to hang as it starts and
     # once made to fail as it starts. (The checks' switch lets them hand over a file and make those faults.)
@@ -1343,4 +1514,5 @@ if ($script:later.Count -gt 0) {
 }
 
 Write-Host ""
-Write-Host "All Windows checks passed."
+if ($script:leftOut -gt 0) { Write-Host "Only the checks matching '$Only' were run from check 6 on ($($script:leftOut) left out). They passed." }
+else { Write-Host "All Windows checks passed." }

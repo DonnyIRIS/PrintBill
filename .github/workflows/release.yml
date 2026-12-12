@@ -18,6 +18,10 @@ on:
         description: 'Type yes for only a short look at the billing prompt on Windows (nothing is published)'
         required: false
         default: ''
+      only:
+        description: 'Run only the Windows checks from 6 on whose title matches this, for example 11b (nothing is published)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -93,8 +97,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.only }}
         run: |
-          ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN -OldExe "$env:RUNNER_TEMP\printbill-old\PrintBill.exe"
+          ./tests/windows-check.ps1 -Exe (Resolve-Path bin/Release/net48/PrintBill.exe) -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe) -Repo $env:GITHUB_REPOSITORY -Token $env:GH_TOKEN -OldExe "$env:RUNNER_TEMP\printbill-old\PrintBill.exe" -Only "$env:ONLY"
 
       # Started by hand with "quick": only the billing prompt, cancelled in each way a person can cancel it.
       - name: A short look at the billing prompt on Windows
@@ -112,9 +117,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # Only main publishes. A run started by hand on another branch builds and checks, and stops here.
+      # Only main publishes, and only when every check was run. A run started by hand on another branch,
+      # or with only some of the checks, builds and checks, and stops here.
       - name: Publish the release
-        if: ${{ github.ref == 'refs/heads/main' && inputs.quick == '' }}
+        if: ${{ github.ref == 'refs/heads/main' && inputs.quick == '' && inputs.only == '' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
