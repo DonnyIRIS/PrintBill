@@ -302,6 +302,9 @@ Public Module Shots
                     Catch ex As Exception
                         File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
+                Case "guideshots"
+                    ' Pictures of PrintBill's windows with made-up printing, for the user guide: guideshots <db: new and empty> <folder>
+                    GuideShots.Run(s, settings, args(2))
                 Case "reportedit"
                     ' Corrects a mistake on the Monthly report the way a person does, and says what the window and the print log
                     ' show after each step: reportedit <db: new and empty> <output file> [picture file]

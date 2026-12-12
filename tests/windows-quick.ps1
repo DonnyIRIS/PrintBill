@@ -93,6 +93,28 @@ try {
     $script:wrong += "monthly report :: $($_.Exception.Message)"
 }
 
+# Pictures for the user guide: PrintBill's windows with made-up printing, as Windows shows them. Taken last, on a
+# screen of ordinary size (this build machine's own is 1024 x 768, too small for the Print Log as it opens).
+Write-Host ""
+Write-Host "=== Pictures for the user guide"
+try {
+    try {
+        & powershell.exe -NoProfile -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" | Out-Null
+        Start-Sleep -Seconds 4
+        Write-Host "  the screen was set to 1920 x 1080"
+    } catch { Write-Host "  NOTE: the screen size could not be changed: $($_.Exception.Message)" }
+    $guide = Join-Path $shots 'guide'
+    $p = Start-Process -FilePath $Harness -ArgumentList @('guideshots', "`"$(Join-Path $work 'guide.db')`"", "`"$guide`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "the pictures for the guide did not finish" }
+    $guideSaid = @(Get-Content (Join-Path $guide 'guideshots.txt') -ErrorAction SilentlyContinue)
+    $guideSaid | ForEach-Object { Write-Host "  $_" }
+    Check (@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count -ge 9 -and @($guideSaid | Where-Object { $_ -like 'FAILED*' }).Count -eq 0) "all the guide's pictures were taken ($(@($guideSaid | Where-Object { $_ -like 'PICTURE *' }).Count))"
+} catch {
+    Write-Host "  NOT OK: $($_.Exception.Message)"
+    $script:wrong += "guide pictures :: $($_.Exception.Message)"
+}
+
 Write-Host ""
 if ($script:wrong.Count -gt 0) {
     $script:wrong | ForEach-Object { Write-Host "NOT OK: $_" }
