@@ -302,6 +302,29 @@ Public Module Shots
                     Catch ex As Exception
                         File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
+                Case "reportedit"
+                    ' Corrects a mistake on the Monthly report the way a person does, and says what the window and the print log
+                    ' show after each step: reportedit <db: new and empty> <output file> [picture file]
+                    ReportCheck.Run(s, settings, args(2), If(args.Length > 3, args(3), ""))
+                Case "logshot"
+                    ' A picture of the Print Log as Windows itself draws it: logshot <db> <output png> <jobs|report>
+                    Dim shotForm As New LogForm(s, Function() settings, Sub() Return, Sub() Return)
+                    shotForm.StartPosition = FormStartPosition.Manual
+                    shotForm.Location = New System.Drawing.Point(0, 0)
+                    AddHandler shotForm.Shown, Sub()
+                                                   If args(3) = "report" Then shotForm.ShowMonthlyReport()
+                                                   Dim wait As New System.Windows.Forms.Timer() With {.Interval = 1500}
+                                                   AddHandler wait.Tick, Sub()
+                                                                             wait.Stop()
+                                                                             Using picture As New System.Drawing.Bitmap(shotForm.Width, shotForm.Height)
+                                                                                 shotForm.DrawToBitmap(picture, New System.Drawing.Rectangle(0, 0, picture.Width, picture.Height))
+                                                                                 picture.Save(args(2), System.Drawing.Imaging.ImageFormat.Png)
+                                                                             End Using
+                                                                             shotForm.Close()
+                                                                         End Sub
+                                                   wait.Start()
+                                               End Sub
+                    Application.Run(shotForm)
                 Case "logtop"
                     ' How far down the Print Log's numbers start, to catch empty space above them: logtop <db> <output file>
                     Dim plainLog As New LogForm(s, Function() settings, Sub() Return, Sub() Return)

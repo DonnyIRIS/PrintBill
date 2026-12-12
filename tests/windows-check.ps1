@@ -68,6 +68,29 @@ Write-Host "    $top"
 Expect ($top -match '^TILESTOP=(\d+) BUTTON=(\d+) FILTERS=(\d+) ') "the window was measured"
 Expect ([int]$Matches[1] -le [int]$Matches[3] + 12) "the numbers start right under the filters ($($Matches[1]) px down; the filters are $($Matches[3]) px tall)"
 
+# Pictures of the Print Log as Windows draws it, kept with the run so they can be looked at afterwards.
+$shots = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }) 'printbill-shots'
+New-Item -ItemType Directory -Path $shots -Force | Out-Null
+$shotDb = Join-Path $env:TEMP "printbill-shots-$PID.db"
+foreach ($run in @(@('seed', $shotDb), @('logshot', $shotDb, (Join-Path $shots 'print-log-jobs.png'), 'jobs'), @('logshot', $shotDb, (Join-Path $shots 'print-log-monthly-report.png'), 'report'))) {
+    $p = Start-Process -FilePath $Harness -ArgumentList ($run | ForEach-Object { "`"$_`"" }) -PassThru -WorkingDirectory (Split-Path $Harness)
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "FAILED: the harness did not finish ($($run[0]))" }
+}
+Expect ((Test-Path (Join-Path $shots 'print-log-monthly-report.png')) -and (Test-Path (Join-Path $shots 'print-log-jobs.png'))) "pictures of the Print Log were taken ($shots)"
+
+# The Monthly report used the way a person corrects a mistake there, in the real window with its real buttons:
+# a client's line is chosen, one of its jobs is moved to another billing number with Edit, another is removed
+# with Delete, and after each step the window and the print log are looked at.
+Step "0b. A mistake is corrected on the Monthly report: Edit and Delete work on the job highlighted under the report"
+$reportOut = Join-Path $env:TEMP "printbill-reportedit-$PID.txt"
+$p = Start-Process -FilePath $Harness -ArgumentList @('reportedit', "`"$(Join-Path $env:TEMP "printbill-reportedit-$PID.db")`"", "`"$reportOut`"", "`"$(Join-Path $shots 'print-log-report-job-chosen.png')`"") -PassThru -WorkingDirectory (Split-Path $Harness)
+$null = $p.Handle
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "FAILED: correcting a job on the Monthly report did not finish" }
+$reportSaid = @(Get-Content $reportOut -ErrorAction SilentlyContinue)
+$reportSaid | Where-Object { $_ -notlike 'RESULT *' } | ForEach-Object { Write-Host "  $_" }
+Expect ($reportSaid.Count -gt 20 -and $reportSaid[-1] -eq 'RESULT ok') "every step was as it should be ($(@($reportSaid | Where-Object { $_ -like 'ok *' }).Count) things looked at, $(@($reportSaid | Where-Object { $_ -like 'NOT OK*' }).Count) not as expected)"
+
 # ---------------------------------------------------------------- 1. unattended install
 Step "1. PrintBill.exe /install"
 $code = Run $Exe @('/install', '/bw:5', '/nosuchoption')

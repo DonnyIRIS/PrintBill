@@ -55,6 +55,13 @@ Public Class LogForm
     Private ReadOnly _btnReportExport As Button = Ui.MakeButton("Export this report to E&xcel…")
     Private ReadOnly _lblReport As New Label()
     Private ReadOnly _gridReport As New DataGridView()
+    ''' <summary>Under the monthly report: the jobs behind the line that is clicked (or the whole month), so one can be corrected right there.</summary>
+    Private ReadOnly _gridReportJobs As New DataGridView()
+    Private ReadOnly _lblReportJobs As New Label()
+    Private ReadOnly _splitReport As New SplitContainer()
+    ''' <summary>The billing number of the report line that is clicked; Nothing shows the whole month's jobs.</summary>
+    Private _reportBilling As String
+    Private _fillingReport As Boolean
 
     ' Bottom bar
     Private ReadOnly _lblScope As New Label()
@@ -281,8 +288,24 @@ Public Class LogForm
         pageJobs.Controls.Add(_split)
         Dim pageMonths As New TabPage("Totals by month")
         pageMonths.Controls.Add(_gridMonths)
+        ' Under the report, the jobs it is made of: click a client's line for its jobs, then Edit or Delete one.
+        ConfigureGrid(_gridReportJobs)
+        AddColumn(_gridReportJobs, "Date", 105, "g", DataGridViewContentAlignment.MiddleLeft, True)
+        AddColumn(_gridReportJobs, "Billing number", 90, "", DataGridViewContentAlignment.MiddleLeft, True)
+        AddColumn(_gridReportJobs, "Document", 230, "", DataGridViewContentAlignment.MiddleLeft, True)
+        AddColumn(_gridReportJobs, "Pages", 45, "N0", DataGridViewContentAlignment.MiddleRight, True)
+        AddColumn(_gridReportJobs, "Type", 45, "", DataGridViewContentAlignment.MiddleLeft, True)
+        AddColumn(_gridReportJobs, "Per page", 58, "", DataGridViewContentAlignment.MiddleRight, True)
+        AddColumn(_gridReportJobs, "Total", 62, "C2", DataGridViewContentAlignment.MiddleRight, True)
+        AddColumn(_gridReportJobs, "User", 65, "", DataGridViewContentAlignment.MiddleLeft, True)
+        _splitReport.Dock = DockStyle.Fill
+        _splitReport.Orientation = Orientation.Horizontal
+        _splitReport.Panel1.Controls.Add(_gridReport)
+        _splitReport.Panel2.Controls.Add(_gridReportJobs)
+        _splitReport.Panel2.Controls.Add(MakeHeader(_lblReportJobs))
+
         Dim pageReport As New TabPage("Monthly report")
-        pageReport.Controls.Add(_gridReport)
+        pageReport.Controls.Add(_splitReport)
         pageReport.Controls.Add(reportBar)
         _tabs.TabPages.Add(pageJobs)
         _tabs.TabPages.Add(pageMonths)
@@ -340,8 +363,29 @@ Public Class LogForm
         AddHandler _btnReportExport.Click, Sub() ExportReport()
         AddHandler _tabs.SelectedIndexChanged, Sub()
                                                    ShowFigures()
-                                                   If _tabs.SelectedIndex = ReportTabIndex Then _gridReport.ClearSelection()
+                                                   If _tabs.SelectedIndex = ReportTabIndex Then
+                                                       FitReportSplit()
+                                                       ' Coming to this tab starts with the whole month, and its newest job highlighted.
+                                                       _gridReport.ClearSelection()
+                                                       _reportBilling = Nothing
+                                                       ShowReportJobs(True)
+                                                   End If
+                                                   UpdateButtons()
                                                End Sub
+        AddHandler _gridReport.SelectionChanged, Sub()
+                                                     If _fillingReport Then Return
+                                                     ' A client's line shows its jobs; the Total line, or none, shows the whole month's.
+                                                     Dim line As String = If(_gridReport.SelectedRows.Count = 0, Nothing, TryCast(_gridReport.SelectedRows(0).Tag, String))
+                                                     If line = _reportBilling Then Return
+                                                     _reportBilling = line
+                                                     ShowReportJobs()
+                                                 End Sub
+        AddHandler _gridReportJobs.CellFormatting, AddressOf OnJobsCellFormatting
+        AddHandler _gridReportJobs.CellDoubleClick, Sub(sender As Object, e As DataGridViewCellEventArgs)
+                                                        If e.RowIndex >= 0 Then EditSelected()
+                                                    End Sub
+        AddHandler _gridReportJobs.SelectionChanged, Sub() UpdateButtons()
+        AddHandler _splitReport.SplitterMoving, Sub() _reportSplitMoved = True
         AddHandler _gridReport.CellDoubleClick, Sub(sender As Object, e As DataGridViewCellEventArgs)
                                                     If e.RowIndex >= 0 Then OpenReportLine(e.RowIndex)
                                                 End Sub
@@ -745,15 +789,17 @@ Public Class LogForm
 
     ' -------------------------------------------------------------- actions
 
+    ''' <summary>The job Edit and Delete work on: the one selected in the job list of the tab that is in front.</summary>
     Private Function SelectedRecord() As JobRecord
-        If _gridJobs.SelectedRows.Count = 0 Then Return Nothing
-        Return TryCast(_gridJobs.SelectedRows(0).Tag, JobRecord)
+        Dim grid As DataGridView = If(_tabs.SelectedIndex = ReportTabIndex, _gridReportJobs, _gridJobs)
+        If grid.SelectedRows.Count = 0 Then Return Nothing
+        Return TryCast(grid.SelectedRows(0).Tag, JobRecord)
     End Function
 
     Private Sub UpdateButtons()
-        ' Edit and Delete work on the job list, which is out of sight on the Monthly report tab.
+        ' Edit and Delete work on the job selected in the list that is in front (the Monthly report has its own, under the report).
         ' A job with no record number came from another person's PC: it can be looked at here, not changed.
-        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing AndAlso SelectedRecord().Id <> 0 AndAlso _tabs.SelectedIndex <> ReportTabIndex
+        Dim hasJob As Boolean = SelectedRecord() IsNot Nothing AndAlso SelectedRecord().Id <> 0
         _btnEdit.Enabled = hasJob
         _btnDelete.Enabled = hasJob
         _btnClientName.Enabled = _selectedBilling IsNot Nothing
@@ -827,18 +873,38 @@ Public Class LogForm
         End Try
         _report = Store.BuildMonthReport(_reportRows, _names, item.Month)
 
-        _gridReport.Rows.Clear()
-        For Each line In _report.Lines
-            Dim index As Integer = _gridReport.Rows.Add(line.ClientName, line.BillingNumber, line.Jobs, line.BwPages, line.ColorPages, line.BwAmount, line.ColorAmount, line.Amount)
-            _gridReport.Rows(index).Tag = line.BillingNumber
-        Next
         Dim total As BillingSummary = _report.Total
-        If _report.Lines.Count > 0 Then
-            Dim totalIndex As Integer = _gridReport.Rows.Add("Total", "", total.Jobs, total.BwPages, total.ColorPages, total.BwAmount, total.ColorAmount, total.Amount)
-            _gridReport.Rows(totalIndex).DefaultCellStyle.Font = New Font(_gridReport.Font, FontStyle.Bold)
-            _gridReport.Rows(totalIndex).DefaultCellStyle.BackColor = SystemColors.Control
-        End If
-        _gridReport.ClearSelection()
+        _fillingReport = True
+        Try
+            _gridReport.Rows.Clear()
+            For Each line In _report.Lines
+                Dim index As Integer = _gridReport.Rows.Add(line.ClientName, line.BillingNumber, line.Jobs, line.BwPages, line.ColorPages, line.BwAmount, line.ColorAmount, line.Amount)
+                _gridReport.Rows(index).Tag = line.BillingNumber
+            Next
+            If _report.Lines.Count > 0 Then
+                Dim totalIndex As Integer = _gridReport.Rows.Add("Total", "", total.Jobs, total.BwPages, total.ColorPages, total.BwAmount, total.ColorAmount, total.Amount)
+                _gridReport.Rows(totalIndex).DefaultCellStyle.Font = New Font(_gridReport.Font, FontStyle.Bold)
+                _gridReport.Rows(totalIndex).DefaultCellStyle.BackColor = SystemColors.Control
+            End If
+            ' Left to itself the list highlights its first line the moment it first comes on screen, which would
+            ' count as a click on that client. Giving it a place to start from, with nothing highlighted, stops that.
+            If _gridReport.Rows.Count > 0 Then
+                Try
+                    _gridReport.CurrentCell = _gridReport.Rows(0).Cells(0)
+                Catch ex As Exception
+                    ' Then it is put right when the tab comes to the front (see the tabs' handler).
+                End Try
+            End If
+            _gridReport.ClearSelection()
+            ' The client whose jobs were being looked at stays chosen (after an edit, for one), as long as it still has jobs this month.
+            If _reportBilling IsNot Nothing Then
+                Dim again As DataGridViewRow = _gridReport.Rows.Cast(Of DataGridViewRow)().FirstOrDefault(Function(row) TryCast(row.Tag, String) = _reportBilling)
+                If again Is Nothing Then _reportBilling = Nothing Else again.Selected = True
+            End If
+        Finally
+            _fillingReport = False
+        End Try
+        ShowReportJobs()
 
         If _report.Lines.Count = 0 Then
             _lblReport.Text = "No jobs were printed in " & item.ToString() & "."
@@ -852,6 +918,73 @@ Public Class LogForm
         _btnReportExport.Enabled = _report.Lines.Count > 0
         If _tabs.SelectedIndex = ReportTabIndex Then ShowFigures()
     End Sub
+
+    ''' <summary>
+    ''' Lists, under the report, the jobs it is made of: the chosen client's, or the whole month's, newest first.
+    ''' One job is always highlighted, and that is the one Edit and Delete work on (as on the first tab): the job
+    ''' that was highlighted before when it is still there, otherwise the newest. Which one it is is decided here,
+    ''' not left to the list, which would otherwise pick a row of its own accord at moments of its own choosing.
+    ''' </summary>
+    Private Sub ShowReportJobs(Optional fromTheTop As Boolean = False)
+        Dim item As MonthItem = TryCast(_cboMonth.SelectedItem, MonthItem)
+        Dim rows As List(Of JobRecord) = If(_reportRows, New List(Of JobRecord)())
+        If _reportBilling IsNot Nothing Then rows = rows.Where(Function(r) String.Equals(r.BillingNumber, _reportBilling, StringComparison.OrdinalIgnoreCase)).ToList()
+        rows = rows.OrderByDescending(Function(r) r.PrintedAt).ToList()
+
+        ' fromTheTop: start with the newest job highlighted, whatever was highlighted before.
+        Dim before As JobRecord = If(fromTheTop OrElse _gridReportJobs.SelectedRows.Count = 0, Nothing, TryCast(_gridReportJobs.SelectedRows(0).Tag, JobRecord))
+        _gridReportJobs.Rows.Clear()
+        For Each r In rows
+            Dim index As Integer = _gridReportJobs.Rows.Add(r.PrintedAt, r.BillingNumber, r.Document, r.Pages, r.ColorText, r.PricePerPage, r.Total, r.UserName)
+            _gridReportJobs.Rows(index).Tag = r
+        Next
+        _gridReportJobs.ClearSelection()
+        Dim pick As DataGridViewRow = Nothing
+        If before IsNot Nothing AndAlso before.Id <> 0 Then
+            pick = _gridReportJobs.Rows.Cast(Of DataGridViewRow)().FirstOrDefault(Function(row) DirectCast(row.Tag, JobRecord).Id = before.Id)
+        End If
+        If pick Is Nothing AndAlso _gridReportJobs.Rows.Count > 0 Then pick = _gridReportJobs.Rows(0)
+        If pick IsNot Nothing Then
+            pick.Selected = True
+            Try
+                ' Also where the arrow keys start from.
+                _gridReportJobs.CurrentCell = pick.Cells(0)
+            Catch ex As Exception
+                ' The highlight above is what counts.
+            End Try
+        End If
+
+        Dim monthText As String = If(item Is Nothing, "this month", item.ToString())
+        If rows.Count = 0 Then
+            _lblReportJobs.Text = "No jobs in " & monthText
+        ElseIf _reportBilling Is Nothing Then
+            _lblReportJobs.Text = "Jobs in " & monthText & " - all clients (click a client above for only its jobs; click a job, then Edit or Delete)"
+        Else
+            Dim name As String = ""
+            If _names IsNot Nothing Then _names.TryGetValue(_reportBilling, name)
+            _lblReportJobs.Text = "Jobs in " & monthText & " - " & _reportBilling & If(String.IsNullOrEmpty(name), "", "  " & name) & " (click a job, then Edit or Delete)"
+        End If
+        UpdateButtons()
+    End Sub
+
+    ''' <summary>
+    ''' Gives the report just the room its lines need (at most a little over half of the tab) and the jobs under it
+    ''' the rest. Left alone once the person has dragged the divider themselves.
+    ''' </summary>
+    Private Sub FitReportSplit()
+        If _reportSplitMoved OrElse _tabs.SelectedIndex <> ReportTabIndex OrElse _splitReport.Height < 160 Then Return
+        Dim needed As Integer = _gridReport.ColumnHeadersHeight + 34
+        For Each row As DataGridViewRow In _gridReport.Rows
+            needed += row.Height
+        Next
+        Try
+            _splitReport.SplitterDistance = Math.Max(70, Math.Min(needed, CInt(_splitReport.Height * 0.55)))
+        Catch ex As Exception
+            ' Too small to split just now: Windows' own position is kept.
+        End Try
+    End Sub
+
+    Private _reportSplitMoved As Boolean
 
     ''' <summary>Double-click on a report line: show that client's jobs for the month on the first tab.</summary>
     Private Sub OpenReportLine(rowIndex As Integer)
