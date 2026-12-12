@@ -459,7 +459,7 @@ Public NotInheritable Class Installer
     End Sub
 
     ''' <summary>Other processes in this Windows session that are running a program file from the install folder.</summary>
-    Private Shared Function InstalledCopiesRunning() As List(Of Process)
+    Friend Shared Function InstalledCopiesRunning() As List(Of Process)
         Dim result As New List(Of Process)()
         Dim me_ As Process = Process.GetCurrentProcess()
         Dim folder As String = InstallDir.TrimEnd(Path.DirectorySeparatorChar) & Path.DirectorySeparatorChar

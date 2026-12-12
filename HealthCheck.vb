@@ -82,6 +82,7 @@ Public NotInheritable Class HealthCheck
             .BillingName = settings.BillingQueueName,
             .LastJobReceived = lastJobReceived,
             .LastReceiveProblem = If(lastReceiveProblem, "")}
+        If Not listenerRunning Then f.PortHolder = PortOwner.Find(settings.ListenPort)
         f.Billing = Spooler.GetQueue(settings.BillingQueueName)
         If f.Billing.Exists Then f.BillingPort = Spooler.PortTargetOf(f.Billing.Port)
         f.ForEveryone = PrinterSetup.IsSetUpForEveryone

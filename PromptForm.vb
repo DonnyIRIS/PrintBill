@@ -34,6 +34,9 @@ Public Class PromptForm
     ''' <summary>Jobs this long are confirmed before printing, in case the count is wrong.</summary>
     Private Const LargeJobPages As Integer = 250
 
+    ''' <summary>The fonts this window made for itself; given back to Windows when it closes instead of some time later.</summary>
+    Private ReadOnly _ownFonts As New List(Of Font)()
+
     Private _busy As Boolean
     Private _printed As Boolean
     Private _discarded As Boolean
@@ -92,10 +95,12 @@ Public Class PromptForm
         root.Padding = New Padding(14)
         root.Location = New Point(0, 0)
 
+        Dim headingFont As New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 2.0F, FontStyle.Bold)
+        _ownFonts.Add(headingFont)
         Dim heading As New Label() With {
             .Text = "Enter a billing number to print this document",
             .AutoSize = True,
-            .Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 2.0F, FontStyle.Bold),
+            .Font = headingFont,
             .Margin = New Padding(3, 0, 3, 12)}
         root.Controls.Add(heading, 0, 0)
         root.SetColumnSpan(heading, 2)
@@ -108,6 +113,14 @@ Public Class PromptForm
 
         ' Billing number
         root.Controls.Add(Ui.MakeLabel("&Billing number:"), 0, 2)
+        ' Names for screen readers and for the automatic checks, which find the controls by them.
+        _cboBilling.Name = "billing"
+        _numPages.Name = "pages"
+        _optBw.Name = "blackwhite"
+        _optColor.Name = "color"
+        _btnPrint.Name = "print"
+        _btnCancel.Name = "cancel"
+        _lblStatus.Name = "status"
         _cboBilling.DropDownStyle = ComboBoxStyle.DropDown
         _cboBilling.Width = 240
         _cboBilling.MaxLength = 100
@@ -174,6 +187,7 @@ Public Class PromptForm
         root.Controls.Add(Ui.MakeLabel("Cost:"), 0, 5)
         _lblCost.AutoSize = True
         _lblCost.Font = New Font(SystemFonts.MessageBoxFont.FontFamily, SystemFonts.MessageBoxFont.SizeInPoints + 3.0F, FontStyle.Bold)
+        _ownFonts.Add(_lblCost.Font)
         _lblCost.Margin = New Padding(3, 3, 3, 6)
         root.Controls.Add(_lblCost, 1, 5)
 
@@ -182,10 +196,17 @@ Public Class PromptForm
         _lblStatus.MaximumSize = New Size(470, 0)
         _lblStatus.Margin = New Padding(3, 4, 3, 4)
         _lblStatus.UseMnemonic = False
-        _lblStatus.Text = If(waitingAfterThis > 0,
-                             waitingAfterThis.ToString() & If(waitingAfterThis = 1, " more job is", " more jobs are") & " waiting after this one.",
-                             "")
-        _lblStatus.ForeColor = SystemColors.GrayText
+        ' A document that has been held for a while (PrintBill was stopped, or nobody answered) says since when,
+        ' so that a prompt for something printed days ago is recognised as that.
+        Dim notes As New List(Of String)()
+        Dim heldLong As Boolean = job.ReceivedAt > DateTime.MinValue AndAlso (DateTime.Now - job.ReceivedAt).TotalMinutes >= 30
+        If heldLong Then
+            notes.Add("This document was printed on " & job.ReceivedAt.ToString("dddd, MMMM d") & " at " & job.ReceivedAt.ToString("h:mm tt") & " and has been waiting since.")
+        End If
+        If waitingAfterThis > 0 Then notes.Add(waitingAfterThis.ToString() & If(waitingAfterThis = 1, " more job is", " more jobs are") & " waiting after this one.")
+        _lblStatus.Text = String.Join(" ", notes)
+        ' "Printed two days ago" is something to notice; "2 more are waiting" is only a remark.
+        _lblStatus.ForeColor = If(heldLong, SystemColors.ControlText, SystemColors.GrayText)
         root.Controls.Add(_lblStatus, 0, 6)
         root.SetColumnSpan(_lblStatus, 2)
 
@@ -366,10 +387,26 @@ Public Class PromptForm
         Return True
     End Function
 
+    Protected Overrides Sub Dispose(disposing As Boolean)
+        MyBase.Dispose(disposing)
+        If disposing Then
+            For Each made In _ownFonts
+                made.Dispose()
+            Next
+            _ownFonts.Clear()
+        End If
+    End Sub
+
     Protected Overrides Sub OnFormClosing(e As FormClosingEventArgs)
+        ' For the automatic checks only: how Windows says the prompt is being closed.
+        If TestHooks.Enabled Then ActivityLog.Add("Check: the prompt is closing (" & e.CloseReason.ToString() & ", " & DialogResult.ToString() & ").")
         If _busy Then
             e.Cancel = True
-        ElseIf Not _printed AndAlso Not _shuttingDown AndAlso e.CloseReason = CloseReason.UserClosing Then
+        ElseIf Not _printed AndAlso Not _shuttingDown AndAlso (e.CloseReason = CloseReason.UserClosing OrElse e.CloseReason = CloseReason.None) Then
+            ' The X in the corner arrives here as "the user is closing"; the Cancel print button and the Esc key arrive
+            ' with no reason given (that is how Windows Forms closes a dialog from a button). Both are the person
+            ' cancelling. Up to 1.7.35 only the X was treated so: the button closed the prompt without asking and
+            ' without discarding the document, which stayed held and was asked about again at every later start.
             If Not Ui.Confirm(Me, "Cancel this print?" & Environment.NewLine & Environment.NewLine &
                               "The document will not be printed and nothing will be logged.") Then
                 e.Cancel = True

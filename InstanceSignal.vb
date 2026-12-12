@@ -61,6 +61,26 @@ Public NotInheritable Class InstanceSignal
         Return Not createdNew
     End Function
 
+    ''' <summary>
+    ''' True when a copy of PrintBill is running in this Windows session (or one is just starting or closing).
+    ''' Only looks: unlike IsLockHeld it never holds the lock itself, not even for an instant, so it cannot
+    ''' make a copy that starts at the same moment believe another one is already there.
+    ''' </summary>
+    Public Shared Function IsRunning() As Boolean
+        Try
+            Dim existing As Mutex = Nothing
+            If Not Mutex.TryOpenExisting(LockName, MutexRights.Synchronize, existing) Then Return False
+            existing.Dispose()
+            Return True
+        Catch ex As UnauthorizedAccessException
+            ' It exists, and belongs to a copy this one may not look at.
+            Return True
+        Catch
+            ' Opening by name is not available here: fall back to the lock itself.
+            Return IsLockHeld()
+        End Try
+    End Function
+
     ''' <summary>The pipe later launches talk to, open to the same person at any privilege level.</summary>
     Private Shared Function CreateServer() As NamedPipeServerStream
         Try
@@ -119,6 +139,9 @@ Public NotInheritable Class InstanceSignal
                         n = server.EndRead(pending)
                     End If
                     Dim command As String = Encoding.ASCII.GetString(buffer, 0, Math.Max(0, n)).Trim()
+                    ' Told to stop: from this moment no later launch may be answered, or a PrintBill started right
+                    ' after "/stop" would hand over to this copy, which is about to close, and nothing would be left running.
+                    If command = CommandStop Then _stopping = True
                     If command.Length > 0 Then _onCommand(command)
                 End Using
             Catch
@@ -152,6 +175,8 @@ Public NotInheritable Class InstanceSignal
     End Function
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        ' Already stopped listening (it was told to stop): nobody to unblock.
+        If _stopping Then Return
         _stopping = True
         ' Unblock the waiting thread so it can finish.
         Send("")

@@ -237,6 +237,58 @@ Public Module Shots
                         outLines.Add("FAILED " & ex.GetType().Name & ": " & ex.Message)
                     End Try
                     File.WriteAllLines(args(2), outLines)
+                Case "fakegithub"
+                    ' A stand-in for GitHub on the build machine, offering one PrintBill.exe as the newest release:
+                    ' fakegithub <db, unused> <output file> <store:THUMBPRINT or pfx:FILE> <port> <owner/name> <version> <PrintBill.exe> <stop file> [API address]
+                    StandInGitHub.Run(args(2), args(3), Integer.Parse(args(4)), args(5), args(6), args(7), args(8), If(args.Length > 9, args(9), UpdateCheck.GitHubApi))
+                Case "fakeprinter"
+                    ' A stand-in printer: fakeprinter <db, unused> <output file> <port> <folder> <stop file>
+                    Driver.FakePrinter(args(2), Integer.Parse(args(3)), args(4), args(5))
+                Case "answer"
+                    ' Answers the running PrintBill's billing prompt: answer <db, unused> <output file> <billing number> <bw|color|none> <print|cancel|tryagain|look> <seconds>
+                    Driver.Answer(args(2), args(3), args(4), args(5), Integer.Parse(args(6)))
+                Case "answerplain"
+                    ' The same with plain Windows messages only (no accessibility route): answerplain <db, unused> <output file> <billing number> <bw|color> <seconds>
+                    Driver.AnswerPlain(args(2), args(3), args(4), Integer.Parse(args(5)))
+                Case "soak"
+                    ' A long run of jobs through the receiving and sending parts: soak <db, unused> <output file> <jobs>
+                    Driver.Soak(args(2), Integer.Parse(args(3)))
+                Case "signal"
+                    ' Sends a word to the running PrintBill the way a second launch does: signal <db, unused> <output file> <word>
+                    File.WriteAllText(args(2), If(InstanceSignal.Send(args(3), 5000), "SENT", "NOBODY LISTENING"))
+                Case "leakcheck"
+                    ' Asks Windows what PrintBill asks every few seconds, many times over: leakcheck <db, unused> <output file> <printer> <rounds>
+                    Driver.LeakCheck(args(2), args(3), Integer.Parse(args(4)))
+                Case "portowner"
+                    ' Who holds a port on this PC, as PrintBill would say it: portowner <db, unused> <output file> <port>
+                    Try
+                        Dim holder As PortHolderInfo = PortOwner.Find(Integer.Parse(args(3)))
+                        Dim words As String() = PrintHealth.DescribePortHolder(Integer.Parse(args(3)), holder)
+                        File.WriteAllLines(args(2), {
+                            If(holder Is Nothing, "NOBODY", "HOLDER " & holder.ProcessName & " | process " & holder.ProcessId.ToString() & " | user " & holder.UserName & " | same person " & holder.SamePerson.ToString()),
+                            "SAYS " & words(0), "ADVICE " & words(1)})
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
+                Case "procstats"
+                    ' What a running program holds on to: procstats <db, unused> <output file> <process id>
+                    Driver.ProcStats(args(2), Integer.Parse(args(3)))
+                Case "screen"
+                    ' A picture of one window on the screen: screen <db, unused> <png file> <window title>
+                    Driver.Screen(args(2), args(3))
+                Case "records"
+                    ' The print log of whoever runs this, oldest first: records <db, unused> <output file>
+                    Try
+                        Using own As New Store(AppPaths.DatabasePath)
+                            Dim rows As List(Of JobRecord) = own.GetJobs(Nothing, Nothing, "").OrderBy(Function(x) x.Id).ToList()
+                            Dim listed As New List(Of String) From {"RECORDS " & rows.Count.ToString()}
+                            listed.AddRange(rows.Select(Function(x) "RECORD " & x.Id.ToString() & " | " & x.Document & " | " & x.BillingNumber & " | " & x.Pages.ToString() & " | " &
+                                                            If(x.IsColor, "COLOR", "BW") & " | " & x.Total.ToString("0.00", Globalization.CultureInfo.InvariantCulture)))
+                            File.WriteAllLines(args(2), listed)
+                        End Using
+                    Catch ex As Exception
+                        File.WriteAllText(args(2), "FAILED " & ex.GetType().Name & ": " & ex.Message)
+                    End Try
                 Case "inheritspawn"
                     ' What a version before the fix did at an update: with its listening socket open, it started the new
                     ' version as a child (which Windows hands every open socket), then closed its own socket and ended.
@@ -444,6 +496,17 @@ Public Module Shots
                         .Id = 1, .PrintedAt = New DateTime(2026, 12, 8, 9, 30, 0), .Document = "Office memo.docx",
                         .BillingNumber = Pricing.NoChargeBillingNumber, .Pages = 12, .IsColor = True, .PricePerPage = 0D, .Total = 0D}
                     Application.Run(New EditRecordForm(free, settings))
+                Case "prompt-old"
+                    ' A document that has been held for two days (PrintBill was stopped, or nobody answered), with one more waiting.
+                    Dim held As New HeldJob() With {
+                        .Id = "x", .DataPath = dbPath, .Document = "Engagement letter - Hartwell.docx", .WindowsPages = 3, .WindowsColor = False,
+                        .ReceivedAt = DateTime.Now.AddDays(-2).Date.AddHours(14).AddMinutes(14), .Analysis = New JobAnalysis()}
+                    ' Shown the way PrintBill shows it (as a dialog), so that its buttons behave as they do there.
+                    Using asked As New PromptForm(held, settings, s.RecentBillingNumbers(25), s.GetClientNames(), 1,
+                                                  Sub(j As HeldJob, p As Action(Of Long, Long)) Return)
+                        Dim answer As DialogResult = asked.ShowDialog()
+                        Console.WriteLine("RESULT " & answer.ToString() & " discarded=" & asked.Discarded.ToString())
+                    End Using
                 Case "prompt-nohint"
                     Dim job As New HeldJob() With {
                         .Id = "x", .DataPath = dbPath, .Document = "", .WindowsPages = 0,

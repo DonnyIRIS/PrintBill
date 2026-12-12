@@ -36,6 +36,7 @@ Public Module Tests
         Run("stuck jobs", AddressOf TestStuckJobs)
         Run("asking the printer", AddressOf TestSnmp)
         Run("printing check", AddressOf TestHealth)
+        Run("who has the port", AddressOf TestPortHolder)
         Run("asking a printer over the network", AddressOf TestPrinterProbe)
         Run("jobs PrintBill sent on", AddressOf TestSentJobs)
         Run("office key and sealed files", AddressOf TestOfficeFiles)
@@ -44,6 +45,7 @@ Public Module Tests
         Run("office billing through GitHub's requests", AddressOf TestGitHubFiles)
         Run("store settings", AddressOf TestStoreSettings)
         Run("store jobs", AddressOf TestStoreJobs)
+        Run("store damaged", AddressOf TestStoreDamaged)
         Run("analyzer synthetic", AddressOf TestAnalyzerSynthetic)
         Run("analyzer bad input", AddressOf TestAnalyzerBadInput)
         Run("analyzer epson", AddressOf TestAnalyzerEpson)
@@ -52,9 +54,13 @@ Public Module Tests
         Else
             Console.WriteLine("SKIP analyzer real samples (no samples folder given)")
         End If
+        Run("analyzer fuzz", Sub() TestAnalyzerFuzz(If(samples.Length > 0, samples, Nothing)))
         Run("hold and release", AddressOf TestHoldAndRelease)
         Run("hold queue restart", AddressOf TestHoldQueueRestart)
         Run("listener edge cases", AddressOf TestListenerEdges)
+        Run("listener fault", AddressOf TestListenerFault)
+        Run("listener and a silent caller", AddressOf TestListenerSilentCaller)
+        Run("listener and a job that is slow to begin", AddressOf TestListenerSlowStarter)
         Run("windows page count", AddressOf TestWindowsCount)
         Run("xlsx", AddressOf TestXlsx)
         Run("export options", AddressOf TestExport)
@@ -62,6 +68,7 @@ Public Module Tests
         Run("clients, search and metrics", AddressOf TestClients)
         Run("monthly report", AddressOf TestMonthReport)
         Run("update rules", AddressOf TestUpdateCheck)
+        Run("update safety net", AddressOf TestUpdateSafety)
         Run("unattended setup options", AddressOf TestSetupOptions)
         Run("choosing the real printer", AddressOf TestPrinterChoice)
 
@@ -480,6 +487,38 @@ Public Module Tests
     Private Function Titles(findings As List(Of HealthFinding), level As HealthLevel) As String
         Return String.Join(" | ", findings.Where(Function(x) x.Level = level).Select(Function(x) x.Title))
     End Function
+
+    ''' <summary>"The port is in use" said in words a person can act on.</summary>
+    Private Sub TestPortHolder()
+        Dim nobody As String() = PrintHealth.DescribePortHolder(9101, Nothing)
+        Check(nobody(0) = "" AndAlso nobody(1) = "", "port holder: nothing is claimed when it is not known who has the port")
+
+        Dim other As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "Dana", .SamePerson = False})
+        Check(other(0).StartsWith("Dana is also signed in to this PC") AndAlso other(0).Contains("on Dana's screen, not here"), "port holder: another person's PrintBill is named as that - " & other(0))
+        Check(other(1).Contains("once Dana signs out of Windows") AndAlso Not other(1).Contains("change the port"), "port holder: and the advice is to sign out, not to change the port - " & other(1))
+
+        Dim unnamed As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "", .SamePerson = False})
+        Check(unnamed(0).StartsWith("Another person is also signed in to this PC") AndAlso unnamed(1).Contains("once the other person signs out"), "port holder: also when Windows does not say who it is - " & unnamed(0))
+
+        Dim own As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 77, .ProcessName = "PrintBill", .SessionId = 1, .UserName = "pat", .SamePerson = True})
+        Check(own(0) = "Another copy of PrintBill (process 77) is holding port 9101." AndAlso own(1).StartsWith("Stop PrintBill from its icon"), "port holder: a second copy of one's own - " & own(0))
+
+        Dim program As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 900, .ProcessName = "someserver", .SessionId = 0, .UserName = "SYSTEM", .SamePerson = False})
+        Check(program(0) = "Port 9101 on this PC is in use by the program ""someserver"" (process 900)." AndAlso program(1).Contains("Close that program"), "port holder: another program is named - " & program(0))
+
+        Dim ended As String() = PrintHealth.DescribePortHolder(9101, New PortHolderInfo() With {.ProcessId = 24976})
+        Check(ended(0) = "Port 9101 on this PC is still held by a program that has ended (process 24976)." AndAlso ended(1).Contains("restart this PC"), "port holder: a program that has ended - " & ended(0))
+
+        ' Check Printing uses it.
+        Dim facts As New HealthFacts() With {.ListenerRunning = False, .ListenPort = 9101, .ListenerProblem = "Port 9101 on this PC is already in use by another program (x).",
+                                              .PortHolder = New PortHolderInfo() With {.ProcessId = 4120, .ProcessName = "PrintBill", .SessionId = 2, .UserName = "Dana", .SamePerson = False},
+                                              .CheckedAt = DateTime.Now, .BillingName = "Billing Printer"}
+        Dim finding As HealthFinding = PrintHealth.Evaluate(facts).First(Function(x) x.Title = "PrintBill cannot receive print jobs")
+        Check(finding.Detail.StartsWith("Dana is also signed in") AndAlso finding.Fix.Contains("signs out of Windows"), "port holder: Check Printing says who has the port and how it clears - " & finding.Detail)
+        facts.PortHolder = Nothing
+        finding = PrintHealth.Evaluate(facts).First(Function(x) x.Title = "PrintBill cannot receive print jobs")
+        Check(finding.Detail.StartsWith("Port 9101 on this PC is already in use") AndAlso finding.Fix.Contains("close the other program"), "port holder: and falls back to the plain message when that is not known")
+    End Sub
 
     Private Sub TestHealth()
         ' Everything in order.
@@ -1735,6 +1774,91 @@ Public Module Tests
         CheckEq(a.Language, "Unknown", "unknown language: named unknown")
     End Sub
 
+    ''' <summary>
+    ''' The analyser runs on the thread that receives print jobs, so whatever a job contains it has to come back,
+    ''' and soon: real jobs with bytes flipped, cut short or doubled, and plain noise dressed up as each language.
+    ''' </summary>
+    Private Sub TestAnalyzerFuzz(folder As String)
+        Dim seeds As New List(Of Byte())()
+        If folder IsNot Nothing AndAlso Directory.Exists(folder) Then
+            For Each sample In Directory.GetFiles(folder, "*.prn")
+                seeds.Add(File.ReadAllBytes(sample))
+            Next
+        End If
+        seeds.Add(Ascii(UEL & "@PJL SET COPIES=3" & vbCrLf & "@PJL ENTER LANGUAGE=PCL" & vbCrLf & ChrW(27) & "E" & ChrW(27) & "&l1X" & "page one" & ChrW(12) & ChrW(27) & "E" & UEL))
+        seeds.Add(Ascii("%!PS-Adobe-3.0" & vbLf & "%%Pages: 4" & vbLf & "%%Page: 1 1" & vbLf & "showpage" & vbLf & "%%EOF" & vbLf))
+        Dim rnd As New Random(20261211)
+        Dim slowest As Long = 0
+        Dim stuck As Integer = 0
+        Dim threw As Integer = 0
+        Dim runs As Integer = 0
+        Dim clock As New Diagnostics.Stopwatch()
+        For i As Integer = 1 To 1200
+            Dim data As Byte()
+            Dim source As Byte() = seeds(rnd.Next(seeds.Count))
+            Select Case i Mod 6
+                Case 0
+                    ' Cut short at a random place.
+                    data = source.Take(rnd.Next(1, source.Length)).ToArray()
+                Case 1
+                    ' A handful of bytes changed.
+                    data = DirectCast(source.Clone(), Byte())
+                    For k As Integer = 1 To rnd.Next(1, 40)
+                        data(rnd.Next(data.Length)) = CByte(rnd.Next(256))
+                    Next
+                Case 2
+                    ' A stretch overwritten with 0xFF or 0x00 (lengths that claim the impossible).
+                    data = DirectCast(source.Clone(), Byte())
+                    Dim at As Integer = rnd.Next(data.Length)
+                    Dim fill As Byte = If(rnd.Next(2) = 0, CByte(255), CByte(0))
+                    For k As Integer = at To Math.Min(data.Length - 1, at + rnd.Next(1, 64))
+                        data(k) = fill
+                    Next
+                Case 3
+                    ' Two jobs stuck together, the second one cut.
+                    Dim other As Byte() = seeds(rnd.Next(seeds.Count))
+                    data = Concat(source, other.Take(rnd.Next(1, other.Length)).ToArray())
+                Case 4
+                    ' Noise behind a real job's first bytes.
+                    Dim junk(rnd.Next(1, 30000)) As Byte
+                    rnd.NextBytes(junk)
+                    data = Concat(source.Take(Math.Min(source.Length, rnd.Next(8, 400))).ToArray(), junk)
+                Case Else
+                    ' The escape character again and again, with noise between.
+                    Dim noisy(rnd.Next(1, 20000)) As Byte
+                    rnd.NextBytes(noisy)
+                    For k As Integer = 0 To noisy.Length - 1 Step rnd.Next(1, 9)
+                        noisy(k) = 27
+                    Next
+                    data = noisy
+            End Select
+            Dim path As String = WriteTemp("fuzz.prn", data)
+            Dim result As JobAnalysis = Nothing
+            Dim failed As Boolean = False
+            Dim worker As New Thread(Sub()
+                                         Try
+                                             result = JobAnalyzer.Analyze(path)
+                                         Catch
+                                             failed = True
+                                         End Try
+                                     End Sub)
+            worker.IsBackground = True
+            clock.Restart()
+            worker.Start()
+            If Not worker.Join(5000) Then
+                stuck += 1
+                Console.WriteLine("  analyser did not come back for fuzz input " & i.ToString() & " (" & data.Length.ToString() & " bytes)")
+                Continue For
+            End If
+            slowest = Math.Max(slowest, clock.ElapsedMilliseconds)
+            runs += 1
+            If failed OrElse result Is Nothing OrElse result.Pages < 0 OrElse result.BilledPages < 0 Then threw += 1
+        Next
+        CheckEq(stuck, 0, "analyser fuzz: every one of 1,200 damaged jobs was answered (none hung)")
+        CheckEq(threw, 0, "analyser fuzz: none raised an error or gave a negative page count")
+        Check(slowest < 3000, "analyser fuzz: the slowest took " & slowest.ToString() & " ms")
+    End Sub
+
     Private Sub TestAnalyzerBadInput()
         Dim a As JobAnalysis = JobAnalyzer.Analyze(WriteTemp("empty.prn", New Byte() {}))
         CheckEq(a.Pages, 0, "empty file: unknown")
@@ -1975,6 +2099,100 @@ Public Module Tests
         CheckEq(New HoldQueue(holdDir).LoadPending().Count, 0, "nothing pending once jobs are removed")
     End Sub
 
+    ''' <summary>A print log that cannot be read is kept under another name and a new one is begun; a good one is left alone.</summary>
+    Private Sub TestStoreDamaged()
+        Dim good As String = IO.Path.Combine(_tmp, "aside-good.db")
+        Using s As New Store(good)
+            s.AddJob(New JobRecord() With {.PrintedAt = New DateTime(2026, 12, 1, 9, 0, 0), .UserName = "pat", .Computer = "PC", .Printer = "P", .Document = "Kept.docx",
+                                           .BillingNumber = "1001", .Pages = 2, .IsColor = False, .PricePerPage = 0.1D, .Total = 0.2D})
+        End Using
+        Dim note As String = "x"
+        Using s As Store = Store.OpenOrSetAside(good, note)
+            CheckEq(note, "", "damaged log: a good print log is not set aside")
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 1, "damaged log: and its jobs are all there")
+        End Using
+        CheckEq(Directory.GetFiles(_tmp, "aside-good.db.damaged-*").Length, 0, "damaged log: nothing was renamed")
+
+        ' A file that is not a database at all.
+        Dim bad As String = IO.Path.Combine(_tmp, "aside-bad.db")
+        Dim junk(8191) As Byte
+        Dim random As New Random(11)
+        random.NextBytes(junk)
+        File.WriteAllBytes(bad, junk)
+        Using s As Store = Store.OpenOrSetAside(bad, note)
+            Check(note.Length > 0 AndAlso File.Exists(note), "damaged log: an unreadable file is kept under another name - " & note)
+            Check(File.ReadAllBytes(note).SequenceEqual(junk), "damaged log: the kept file is the same bytes, nothing was thrown away")
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 0, "damaged log: a new, empty print log is in its place")
+            s.AddJob(New JobRecord() With {.PrintedAt = DateTime.Now, .UserName = "pat", .Computer = "PC", .Printer = "P", .Document = "After.docx",
+                                           .BillingNumber = "1001", .Pages = 1, .IsColor = False, .PricePerPage = 0.1D, .Total = 0.1D})
+            CheckEq(s.GetJobs(Nothing, Nothing, "").Count, 1, "damaged log: and it can be written to")
+        End Using
+
+        ' A real print log with its middle overwritten: it opens, and fails when it is read.
+        Dim torn As String = IO.Path.Combine(_tmp, "aside-torn.db")
+        Using s As New Store(torn)
+            For i As Integer = 1 To 300
+                s.AddJob(New JobRecord() With {.PrintedAt = New DateTime(2026, 11, 1).AddHours(i), .UserName = "pat", .Computer = "PC", .Printer = "P",
+                                               .Document = "Document number " & i.ToString() & " with a fairly long name.docx", .BillingNumber = (1000 + i Mod 7).ToString(),
+                                               .Pages = i, .IsColor = i Mod 2 = 0, .PricePerPage = 0.1D, .Total = i * 0.1D})
+            Next
+        End Using
+        Dim bytes As Byte() = File.ReadAllBytes(torn)
+        For i As Integer = 100 To bytes.Length - 1
+            bytes(i) = CByte(random.Next(256))
+        Next
+        File.WriteAllBytes(torn, bytes)
+        Dim opened As Store = Nothing
+        Dim refused As String = ""
+        Try
+            opened = Store.OpenOrSetAside(torn, note)
+        Catch ex As Exception
+            refused = ex.Message
+        End Try
+        Check(opened IsNot Nothing, "damaged log: a print log damaged in the middle still lets PrintBill start - " & refused)
+        If opened IsNot Nothing Then
+            Check(note.Length > 0 AndAlso File.Exists(note), "damaged log: the damaged one is kept - " & note)
+            CheckEq(opened.GetJobs(Nothing, Nothing, "").Count, 0, "damaged log: with a new one in its place")
+            opened.Dispose()
+        End If
+
+        Check(Store.IsDamage("Database error: database disk image is malformed") AndAlso Store.IsDamage("Database error: file is not a database"), "damaged log: SQLite's words for damage are recognised")
+        Check(Not Store.IsDamage("Database error: database is locked") AndAlso Not Store.IsDamage("Database error: disk I/O error") AndAlso Not Store.IsDamage(Nothing),
+              "damaged log: a print log that is only busy or unreachable is never set aside")
+    End Sub
+
+    ''' <summary>When the listening socket itself gives out, the listener says so and stops, so a new one can be started.</summary>
+    Private Sub TestListenerFault()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold-fault"))
+        Dim said As String = Nothing
+        Dim gate As New ManualResetEvent(False)
+        Dim listener As New PortListener(0, queue)
+        AddHandler listener.Faulted, Sub(m)
+                                         said = m
+                                         gate.Set()
+                                     End Sub
+        listener.Start()
+        Dim port As Integer = listener.ActualPort
+        Check(listener.IsRunning, "listener fault: running to begin with")
+        ' Pull the socket out from under it, the way a failure in Windows' networking would.
+        Dim inner As TcpListener = DirectCast(GetType(PortListener).GetField("_listener", Reflection.BindingFlags.NonPublic Or Reflection.BindingFlags.Instance).GetValue(listener), TcpListener)
+        Dim socketField As Reflection.FieldInfo = GetType(TcpListener).GetField("_serverSocket", Reflection.BindingFlags.NonPublic Or Reflection.BindingFlags.Instance)
+        If socketField Is Nothing Then socketField = GetType(TcpListener).GetField("m_ServerSocket", Reflection.BindingFlags.NonPublic Or Reflection.BindingFlags.Instance)
+        DirectCast(socketField.GetValue(inner), Socket).Close()
+        Check(gate.WaitOne(15000), "listener fault: the listener reports that its port stopped answering")
+        Check(said IsNot Nothing AndAlso said.Contains("stopped answering"), "listener fault: in plain words - " & said)
+        Check(Not listener.IsRunning, "listener fault: and no longer claims to be running")
+        ' A new listener can take the same port straight away.
+        Dim received As New ManualResetEvent(False)
+        Using fresh As New PortListener(port, queue)
+            AddHandler fresh.JobReceived, Sub(j) received.Set()
+            fresh.Start()
+            SendBytes(port, Ascii("job after the fault"))
+            Check(received.WaitOne(15000), "listener fault: a new listener on the same port receives the next job")
+        End Using
+        listener.Dispose()
+    End Sub
+
     Private Sub TestListenerEdges()
         Dim queue As New HoldQueue(Path.Combine(_tmp, "hold3"))
         Dim count As Integer = 0
@@ -2034,6 +2252,116 @@ Public Module Tests
                 refused = True
             End Try
             Check(refused, "nothing is listening after Stop")
+        End Using
+    End Sub
+
+    ''' <summary>A caller that opens the port and says nothing must not keep print jobs waiting for long.</summary>
+    Private Sub TestListenerSilentCaller()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold-silent"))
+        Dim arrived As New Concurrent.BlockingCollection(Of HeldJob)()
+        Dim failures As Integer = 0
+        Using listener As New PortListener(0, queue)
+            AddHandler listener.JobReceived, Sub(j) arrived.Add(j)
+            AddHandler listener.ReceiveFailed, Sub(m) Interlocked.Increment(failures)
+            listener.IdleTimeoutMs = 20000
+            listener.FirstByteTimeoutMs = 500
+            listener.Start()
+
+            ' Somebody opens the port and keeps it open without a word; a real job is sent right behind it.
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Using silent As New TcpClient()
+                silent.Connect(IPAddress.Loopback, listener.ActualPort)
+                Dim sender As New Thread(Sub() SendBytes(listener.ActualPort, Ascii("the job behind the silent caller")))
+                sender.IsBackground = True
+                sender.Start()
+                Dim job As HeldJob = Nothing
+                Check(arrived.TryTake(job, 6000), "silent caller: the job behind it arrives while the silent caller still has its connection open")
+                Check(watch.ElapsedMilliseconds < 5000, "silent caller: after about half a second, not the idle time of 20 seconds (" & watch.ElapsedMilliseconds.ToString() & " ms)")
+                If job IsNot Nothing Then
+                    CheckEq(File.ReadAllText(job.DataPath), "the job behind the silent caller", "silent caller: and it is whole")
+                    queue.Remove(job)
+                End If
+            End Using
+            CheckEq(failures, 0, "silent caller: a caller that never sent anything is not reported as a failed job")
+
+            ' A job that begins within the limit and then pauses for longer than it is still received whole:
+            ' once it has begun, only the idle time counts.
+            Using slow As New TcpClient()
+                slow.Connect(IPAddress.Loopback, listener.ActualPort)
+                Thread.Sleep(200)
+                Dim first As Byte() = Ascii("first half, ")
+                slow.GetStream().Write(first, 0, first.Length)
+                Thread.Sleep(1200)
+                Dim second As Byte() = Ascii("second half")
+                slow.GetStream().Write(second, 0, second.Length)
+            End Using
+            Dim slowJob As HeldJob = Nothing
+            Check(arrived.TryTake(slowJob, 6000), "silent caller: a job that pauses after it has begun still arrives")
+            If slowJob IsNot Nothing Then CheckEq(File.ReadAllText(slowJob.DataPath), "first half, second half", "silent caller: and it is whole")
+            CheckEq(failures, 0, "silent caller: nothing was reported as failed")
+        End Using
+    End Sub
+
+    ''' <summary>
+    ''' A silent caller is only let go early when somebody is waiting behind it. A job that is merely slow to
+    ''' begin, with nobody behind it (Windows sends its jobs one after the other), keeps its connection for as
+    ''' long as any pause in a job may last.
+    ''' </summary>
+    Private Sub TestListenerSlowStarter()
+        Dim queue As New HoldQueue(Path.Combine(_tmp, "hold-slowstart"))
+        Dim arrived As New Concurrent.BlockingCollection(Of HeldJob)()
+        Dim failures As Integer = 0
+        Using listener As New PortListener(0, queue)
+            AddHandler listener.JobReceived, Sub(j) arrived.Add(j)
+            AddHandler listener.ReceiveFailed, Sub(m) Interlocked.Increment(failures)
+            listener.IdleTimeoutMs = 20000
+            listener.FirstByteTimeoutMs = 400
+            listener.Start()
+
+            ' Connects, says nothing for four times the limit, then sends its job. Nobody else is waiting.
+            Using slow As New TcpClient()
+                slow.Connect(IPAddress.Loopback, listener.ActualPort)
+                Thread.Sleep(1600)
+                Dim data As Byte() = Ascii("a job that took its time to begin")
+                Dim sent As Boolean = True
+                Try
+                    slow.GetStream().Write(data, 0, data.Length)
+                Catch
+                    sent = False
+                End Try
+                Check(sent, "slow to begin: its connection is still open when it starts sending")
+            End Using
+            Dim job As HeldJob = Nothing
+            Check(arrived.TryTake(job, 6000), "slow to begin: a job that begins late, with nobody waiting behind it, still arrives")
+            If job IsNot Nothing Then
+                CheckEq(File.ReadAllText(job.DataPath), "a job that took its time to begin", "slow to begin: and it is whole")
+                queue.Remove(job)
+            End If
+            CheckEq(failures, 0, "slow to begin: nothing was reported as failed")
+
+            ' A caller that never says anything, with nobody behind it, is let go when the idle time is up: not sooner.
+            listener.IdleTimeoutMs = 1500
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Dim hungUpAfter As Long = -1
+            Using silent As New TcpClient()
+                silent.Connect(IPAddress.Loopback, listener.ActualPort)
+                silent.ReceiveTimeout = 8000
+                Try
+                    Dim one(0) As Byte
+                    If silent.GetStream().Read(one, 0, 1) = 0 Then hungUpAfter = watch.ElapsedMilliseconds
+                Catch
+                    hungUpAfter = watch.ElapsedMilliseconds
+                End Try
+            End Using
+            Check(hungUpAfter >= 1300, "slow to begin: a silent caller with nobody behind it keeps its connection for the idle time (" & hungUpAfter.ToString() & " ms)")
+            Check(hungUpAfter >= 0 AndAlso hungUpAfter < 6000, "slow to begin: and is let go once the idle time is up (" & hungUpAfter.ToString() & " ms)")
+            CheckEq(failures, 0, "slow to begin: a caller that never sent anything is not reported as a failed job")
+
+            ' And the listener carries on: the next job is received.
+            SendBytes(listener.ActualPort, Ascii("the job after all that"))
+            Dim nextJob As HeldJob = Nothing
+            Check(arrived.TryTake(nextJob, 6000), "slow to begin: the next job arrives")
+            If nextJob IsNot Nothing Then CheckEq(File.ReadAllText(nextJob.DataPath), "the job after all that", "slow to begin: and it is whole")
         End Using
     End Sub
 
@@ -2727,6 +3055,58 @@ Public Module Tests
         names("5008") = "Whitfield Estate"
         Return names
     End Function
+
+    ''' <summary>The pieces of the update's safety net: "I am up", the note of a version that did not start, putting the previous version back.</summary>
+    Private Sub TestUpdateSafety()
+        Dim v As New Version(1, 7, 40)
+        Dim line As String = UpdateSafety.StartedLine(v, 4321, New DateTime(2026, 12, 11, 23, 0, 0, DateTimeKind.Utc))
+        Check(line.StartsWith("1.7.40|4321|2026-12-11T23:00:00"), "safety net: the line names the version, the process and the time - " & line)
+        Check(UpdateSafety.Confirms(line, v), "safety net: it says that version is up")
+        Check(UpdateSafety.Confirms(line & vbCrLf, New Version(1, 7, 40, 0)), "safety net: also when the version is written with four parts")
+        Check(Not UpdateSafety.Confirms(line, New Version(1, 7, 41)) AndAlso Not UpdateSafety.Confirms(line, New Version(1, 7, 4)), "safety net: and says nothing about any other version")
+        Check(Not UpdateSafety.Confirms("", v) AndAlso Not UpdateSafety.Confirms(Nothing, v) AndAlso Not UpdateSafety.Confirms("1.7.40", v) AndAlso
+              Not UpdateSafety.Confirms("rubbish|x|y", v) AndAlso Not UpdateSafety.Confirms("1.7.40|4321", v) AndAlso Not UpdateSafety.Confirms(line, Nothing),
+              "safety net: an empty, cut-off or damaged line confirms nothing")
+        CheckEq(UpdateSafety.VersionOf(" 1.7.41 " & vbCrLf).ToString(3), "1.7.41", "safety net: the note of a version that did not start is read back")
+        Check(UpdateSafety.VersionOf("soon") Is Nothing AndAlso UpdateSafety.VersionOf("") Is Nothing AndAlso UpdateSafety.VersionOf(Nothing) Is Nothing AndAlso UpdateSafety.VersionOf("1.7") Is Nothing,
+              "safety net: a note that is not a full version counts as no note")
+
+        ' Putting the previous version back.
+        Dim folder As String = Path.Combine(_tmp, "putback")
+        Directory.CreateDirectory(folder)
+        Dim exe As String = Path.Combine(folder, "PrintBill.exe")
+        Dim previous As String = Path.Combine(folder, "PrintBill.old.exe")
+        Dim bad As String = Path.Combine(folder, "PrintBill.bad.exe")
+        File.WriteAllText(exe, "NEW")
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: done without a problem")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso File.ReadAllText(bad) = "NEW" AndAlso Not File.Exists(previous), "put back: the previous version has the usual name again and the new one is set aside")
+
+        ' One that was set aside earlier is replaced.
+        File.WriteAllText(exe, "NEWER")
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: a second time, with an earlier set-aside file still there")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso File.ReadAllText(bad) = "NEWER", "put back: the earlier set-aside file was replaced")
+
+        ' The new version's file never arrived under the usual name.
+        File.Delete(exe)
+        File.Delete(bad)
+        File.WriteAllText(previous, "OLD")
+        CheckEq(UpdateSafety.PutBack(exe, previous, bad, 2, 10), "", "put back: with no new program file in place")
+        Check(File.ReadAllText(exe) = "OLD" AndAlso Not File.Exists(bad), "put back: the previous version simply takes the usual name")
+
+        ' The previous version's file is gone: nothing is touched.
+        File.WriteAllText(exe, "NEW")
+        Dim why As String = UpdateSafety.PutBack(exe, previous, bad, 2, 10)
+        Check(why.Contains("no longer there") AndAlso File.ReadAllText(exe) = "NEW" AndAlso Not File.Exists(bad), "put back: without the previous file nothing is changed - " & why)
+
+        ' The new version's file cannot be moved aside (here: something else is in the way): it stays where it is, and so does the previous one.
+        File.WriteAllText(previous, "OLD")
+        Directory.CreateDirectory(bad)
+        why = UpdateSafety.PutBack(exe, previous, bad, 2, 10)
+        Check(why.Contains("could not be moved aside") AndAlso File.ReadAllText(exe) = "NEW" AndAlso File.ReadAllText(previous) = "OLD", "put back: a new version that cannot be moved aside is left running rather than leaving no program at all - " & why)
+        Directory.Delete(bad)
+    End Sub
 
     Private Sub TestUpdateCheck()
         ' ---- repository names: only owner/name can reach a web address

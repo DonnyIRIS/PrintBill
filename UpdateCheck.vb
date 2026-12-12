@@ -192,3 +192,76 @@ Public NotInheritable Class UpdateCheck
         Return String.Equals(expected, Sha256Hex(path), StringComparison.Ordinal)
     End Function
 End Class
+
+''' <summary>
+''' The parts of the update's safety net that need neither Windows nor the network, so they can be tested:
+''' how a running version says "I am up", how the version that did not start is noted, and the file moves
+''' that put the previous version back.
+''' </summary>
+Public NotInheritable Class UpdateSafety
+
+    Private Sub New()
+    End Sub
+
+    ''' <summary>The line a running version leaves to say it is up: version, process, time.</summary>
+    Public Shared Function StartedLine(version As Version, processId As Integer, utcNow As DateTime) As String
+        Return UpdateCheck.Normalize(version).ToString(3) & "|" & processId.ToString(Globalization.CultureInfo.InvariantCulture) & "|" &
+               utcNow.ToString("o", Globalization.CultureInfo.InvariantCulture)
+    End Function
+
+    ''' <summary>The version named in such a line; Nothing when it is not one.</summary>
+    Public Shared Function StartedVersion(line As String) As Version
+        Dim parts As String() = If(line, "").Trim().Split("|"c)
+        If parts.Length < 3 Then Return Nothing
+        Return VersionOf(parts(0))
+    End Function
+
+    ''' <summary>True when the line says that this very version is up.</summary>
+    Public Shared Function Confirms(line As String, version As Version) As Boolean
+        Dim said As Version = StartedVersion(line)
+        Return said IsNot Nothing AndAlso version IsNot Nothing AndAlso said.CompareTo(UpdateCheck.Normalize(version)) = 0
+    End Function
+
+    ''' <summary>A version written as text ("1.7.40"); Nothing when the text is not one.</summary>
+    Public Shared Function VersionOf(text As String) As Version
+        Dim v As Version = Nothing
+        If Not Version.TryParse(If(text, "").Trim(), v) Then Return Nothing
+        If v.Build < 0 Then Return Nothing
+        Return UpdateCheck.Normalize(v)
+    End Function
+
+    ''' <summary>
+    ''' Puts the previous version back: the new version's file (exe) is moved aside to bad, and the previous
+    ''' version's file (previous) takes its place under the usual name. Returns "" when that is done, otherwise
+    ''' why not. Whatever happens, a program file is left under the usual name if at all possible: when the
+    ''' previous one cannot be moved, the new one is moved back.
+    ''' </summary>
+    Public Shared Function PutBack(exe As String, previous As String, bad As String, Optional attempts As Integer = 20, Optional waitMs As Integer = 500) As String
+        If Not File.Exists(previous) Then Return "the previous version's program file is no longer there"
+        Dim moved As Boolean = Not File.Exists(exe)
+        Dim why As String = ""
+        For attempt As Integer = 1 To Math.Max(1, attempts)
+            If moved Then Exit For
+            Try
+                If File.Exists(bad) Then File.Delete(bad)
+                File.Move(exe, bad)
+                moved = True
+            Catch ex As Exception
+                why = ex.Message
+                If attempt < attempts Then Threading.Thread.Sleep(waitMs)
+            End Try
+        Next
+        If Not moved Then Return "the new version's program file could not be moved aside (" & why & ")"
+        Try
+            File.Move(previous, exe)
+        Catch ex As Exception
+            ' Better the new version than no program file at all.
+            Try
+                If File.Exists(bad) AndAlso Not File.Exists(exe) Then File.Move(bad, exe)
+            Catch
+            End Try
+            Return "the previous version's program file could not be put back (" & ex.Message & ")"
+        End Try
+        Return ""
+    End Function
+End Class
