@@ -13,8 +13,9 @@ Imports System.Windows.Forms
 Imports PrintBill
 
 ''' <summary>
-''' Pictures for the user guide. PrintBill's own windows are put on screen with made-up clients and documents
-''' (nobody's real printing), and each is saved as a picture of exactly what Windows shows: the billing prompt,
+''' Pictures for the user guide. PrintBill's own windows are put on screen with made-up billing numbers and
+''' documents (nobody's real printing) and no client names at all, as on a PC where nobody has entered any,
+''' and each is saved as a picture of exactly what Windows shows: the billing prompt,
 ''' the prompt when the printer is not ready, the "Cancel this print?" question, the Print Log, the Monthly
 ''' report, Edit record, and Check Printing with and without a problem.
 ''' Each picture is saved twice: as read from the screen (name.png) and as the window draws itself
@@ -78,6 +79,8 @@ Public Module GuideShots
         Directory.CreateDirectory(folder)
         Try
             Seed(store, settings)
+            ' Said out loud, so that a run shows that the pictures were taken with no client names entered.
+            Said.Add("NAMES " & store.GetClientNames().Count.ToString())
             ' A plain white sheet over the whole screen, so that nothing else on this PC shows around a window's corners.
             _backdrop = New Form() With {.FormBorderStyle = FormBorderStyle.None, .BackColor = Color.White, .StartPosition = FormStartPosition.Manual,
                                          .Bounds = System.Windows.Forms.Screen.PrimaryScreen.Bounds, .ShowInTaskbar = False, .Text = "PrintBill guide pictures"}
@@ -108,17 +111,16 @@ Public Module GuideShots
 
     ' ------------------------------------------------------------------ made-up printing
 
-    ''' <summary>A small law office's printing over about two months: four clients, some office printing at no charge.</summary>
+    ''' <summary>
+    ''' A small office's printing over about two months: four billing numbers, some office printing at no charge.
+    ''' No client names are entered: the guide's pictures are to show none, made up or otherwise.
+    ''' </summary>
     Private Sub Seed(store As Store, settings As AppSettings)
         settings.TargetMode = AppSettings.ModeIp
         settings.TargetHost = "192.168.1.50"
         settings.PriceBw = 0.1D
         settings.PriceColor = 0.25D
         store.SaveSettings(settings)
-        store.SetClientName("1001", "Hartwell Manufacturing")
-        store.SetClientName("2002", "Henderson v. Kline")
-        store.SetClientName("3310", "Northgate Realty")
-        store.SetClientName("4120", "Estate of M. Alvarez")
         Dim numbers() As String = {"1001", "1001", "2002", "2002", "3310", "4120", Pricing.NoChargeBillingNumber}
         Dim documents() As String = {"Letter to client.docx", "Engagement letter.docx", "Exhibits A-F.pdf", "Deposition notes.pdf", "Trust agreement.pdf",
                                      "Closing documents.pdf", "Invoice 42.xlsx", "Purchase agreement.pdf", "Motion to compel.docx"}
@@ -242,7 +244,7 @@ Public Module GuideShots
             Settle(900)
             SnapForm(log, "print-log")
 
-            ' The Monthly report with one client's line chosen, its jobs underneath.
+            ' The Monthly report with one billing number's line chosen, its jobs underneath.
             log.ShowMonthlyReport()
             Settle(600)
             Dim tabs As TabControl = Inside(log).OfType(Of TabControl)().First()
