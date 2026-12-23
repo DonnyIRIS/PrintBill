@@ -65,7 +65,7 @@ Add-PrinterPort -Name 'IP_192.0.2.50' -PrinterHostAddress '192.0.2.50' -PortNumb
 Add-Printer -Name $office -DriverName 'Generic / Text Only' -PortName 'IP_192.0.2.50'
 $code = AsSystem ''
 Check ($code -eq 0) "the script finishes with code 0 (got $code)"
-Check (Said '*running as SYSTEM*') "it ran as System"
+Check (Said '*running as NT AUTHORITY\SYSTEM on*') "it ran as System"
 Check (Said "Real printer: $office, straight to the printer at 192.0.2.50:9100") "it found the office printer and its address by itself"
 Check (Test-Path $seedExe) "PrintBill is in Program Files"
 $release = Invoke-RestMethod -Uri "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/latest" -Headers @{ 'User-Agent' = 'PrintBill-check' }

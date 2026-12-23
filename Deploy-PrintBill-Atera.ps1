@@ -119,7 +119,7 @@ function Read-Price([string]$text, [string]$name) {
 }
 
 try {
-    Say "PrintBill setup for this PC, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), running as $env:USERNAME on $env:COMPUTERNAME"
+    Say "PrintBill setup for this PC, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), running as $([Security.Principal.WindowsIdentity]::GetCurrent().Name) on $env:COMPUTERNAME"
 
     # ---- 0. Things that must hold before anything is changed
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
