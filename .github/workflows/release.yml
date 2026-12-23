@@ -106,6 +106,8 @@ jobs:
       - name: A short look at the billing prompt and the Monthly report on Windows
         if: ${{ inputs.quick != '' }}
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./tests/windows-atera.ps1 -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe)
 
       # What was on the screen during the checks (the billing prompt, the message when the printer is off).

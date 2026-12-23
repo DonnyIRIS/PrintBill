@@ -6,7 +6,8 @@
 .DESCRIPTION
     What it does, in this order:
       1. Works out which installed printer client jobs print on (or takes the one you name).
-      2. Downloads the newest PrintBill release from GitHub and checks it against GitHub's checksum.
+      2. Downloads the newest PrintBill release from GitHub and checks it (against GitHub's checksum when GitHub
+         gives it, and always that it is PrintBill in exactly the version the release names).
       3. Puts a copy in C:\Program Files\PrintBill that Windows starts at every sign-in. For a person who
          has no PrintBill yet it installs and starts it; for everyone else it does nothing.
       4. Creates the Billing Printer with the real printer's driver.
@@ -45,6 +46,8 @@ param(
     [string]$ColorPrice = "",
     # GitHub repository (owner/name) the program comes from.
     [string]$Repo = "DonnyIRIS/PrintBill",
+    # Where GitHub's checksum is asked for. Only changed by the checks, to see what happens when it does not answer.
+    [string]$ApiBase = "https://api.github.com",
     # Do not start PrintBill for the person signed in now; they get it at their next sign-in.
     [switch]$NoStart
 )
@@ -186,33 +189,63 @@ try {
 
     # ---- 2. The program, from GitHub, checked
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $headers = @{ 'User-Agent' = 'PrintBill-Installer'; 'Accept' = 'application/vnd.github+json' }
-    $release = $null
+    # Which release is the newest: asked of github.com itself, which (unlike GitHub's API) does not ration
+    # how often an office may ask. It answers by pointing at .../releases/tag/v1.2.3.
+    $tag = ''
     foreach ($try in 1..3) {
-        try { $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers -UseBasicParsing; break }
-        catch { if ($try -eq 3) { Say "ERROR: The newest release could not be read from $Repo ($($_.Exception.Message)). Nothing was changed."; Finish 3 }; Start-Sleep -Seconds (5 * $try) }
+        try {
+            $request = [Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+            $request.AllowAutoRedirect = $false
+            $request.UserAgent = 'PrintBill-Installer'
+            $request.Timeout = 30000
+            $response = $request.GetResponse()
+            try { $location = "$($response.Headers['Location'])" } finally { $response.Close() }
+            if ($location -match '/releases/tag/([^/?#]+)$') { $tag = [Uri]::UnescapeDataString($Matches[1]); break }
+            throw "github.com did not name a release"
+        } catch { if ($try -eq 3) { Say "ERROR: The newest release could not be found for $Repo ($($_.Exception.Message)). Nothing was changed."; Finish 3 }; Start-Sleep -Seconds (5 * $try) }
     }
-    $asset = @($release.assets | Where-Object { $_.name -eq 'PrintBill.exe' })[0]
-    if (-not $asset) { Say "ERROR: Release $($release.tag_name) has no PrintBill.exe attached. Nothing was changed."; Finish 3 }
-    if ("$($asset.digest)" -notmatch '^sha256:([0-9a-fA-F]{64})$') { Say "ERROR: Release $($release.tag_name) has no checksum from GitHub, so the download cannot be verified. Nothing was changed."; Finish 3 }
-    $expected = $Matches[1].ToLowerInvariant()
+    if ($tag -notmatch '^v?(\d+\.\d+\.\d+)$') { Say "ERROR: The newest release of $Repo is named '$tag', which is not a version. Nothing was changed."; Finish 3 }
+    $version = $Matches[1]
 
-    $haveIt = (Test-Path -LiteralPath $seedExe) -and ((Get-FileHash -LiteralPath $seedExe -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expected)
+    # GitHub's checksum for the file. The API that gives it is rationed (60 questions an hour for a whole
+    # office), so when it does not answer, the file is checked by what it is instead: PrintBill, in exactly
+    # the version the release names, fetched from github.com over a verified connection.
+    $expected = ''
+    try {
+        $headers = @{ 'User-Agent' = 'PrintBill-Installer'; 'Accept' = 'application/vnd.github+json' }
+        $release = Invoke-RestMethod -Uri "$ApiBase/repos/$Repo/releases/tags/$tag" -Headers $headers -UseBasicParsing -TimeoutSec 30
+        $asset = @($release.assets | Where-Object { $_.name -eq 'PrintBill.exe' })[0]
+        if ($asset -and "$($asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') { $expected = $Matches[1].ToLowerInvariant() }
+    } catch { }
+
+    function Test-IsThatVersion([string]$file) {
+        try {
+            $name = [Reflection.AssemblyName]::GetAssemblyName($file)
+            return ($name.Name -eq 'PrintBill' -and $name.Version.ToString(3) -eq $version)
+        } catch { return $false }
+    }
+
+    $haveIt = (Test-Path -LiteralPath $seedExe) -and (Test-IsThatVersion $seedExe)
+    if ($haveIt -and $expected) { $haveIt = ((Get-FileHash -LiteralPath $seedExe -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expected) }
     $folder = Join-Path $env:TEMP ("PrintBill-setup-" + [Guid]::NewGuid().ToString('N'))
     try {
         if ($haveIt) {
-            Say "PrintBill $($release.tag_name) is already in $seedDir."
+            Say "PrintBill $tag is already in $seedDir."
         } else {
             New-Item -ItemType Directory -Path $folder | Out-Null
             $downloaded = Join-Path $folder 'PrintBill.exe'
-            $download = @{ 'User-Agent' = 'PrintBill-Installer'; 'Accept' = 'application/octet-stream' }
             foreach ($try in 1..3) {
-                try { Invoke-WebRequest -Uri $asset.url -Headers $download -OutFile $downloaded -UseBasicParsing; break }
-                catch { if ($try -eq 3) { Say "ERROR: PrintBill $($release.tag_name) could not be downloaded ($($_.Exception.Message)). Nothing was changed."; Finish 3 }; Start-Sleep -Seconds (5 * $try) }
+                try { Invoke-WebRequest -Uri "https://github.com/$Repo/releases/download/$tag/PrintBill.exe" -Headers @{ 'User-Agent' = 'PrintBill-Installer' } -OutFile $downloaded -UseBasicParsing; break }
+                catch { if ($try -eq 3) { Say "ERROR: PrintBill $tag could not be downloaded ($($_.Exception.Message)). Nothing was changed."; Finish 3 }; Start-Sleep -Seconds (5 * $try) }
             }
-            $actual = (Get-FileHash -LiteralPath $downloaded -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) { Say "ERROR: The download does not match GitHub's checksum, so it was not used. Nothing was changed."; Finish 3 }
-            Say "Downloaded PrintBill $($release.tag_name) and checked it against GitHub's checksum."
+            if (-not (Test-IsThatVersion $downloaded)) { Say "ERROR: The download is not PrintBill $version, so it was not used. Nothing was changed."; Finish 3 }
+            if ($expected) {
+                $actual = (Get-FileHash -LiteralPath $downloaded -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -ne $expected) { Say "ERROR: The download does not match GitHub's checksum, so it was not used. Nothing was changed."; Finish 3 }
+                Say "Downloaded PrintBill $tag and checked it against GitHub's checksum."
+            } else {
+                Say "Downloaded PrintBill $tag from github.com. GitHub's checksum could not be fetched just now, so the file was checked by its name and version instead."
+            }
         }
 
         # ---- 3. For everybody who signs in to this PC
@@ -335,7 +368,7 @@ try {
     }
 
     if (-not $printerMade) { Say "Finished, but without a Billing Printer."; Finish 4 }
-    Say "Done. PrintBill $($release.tag_name) is set up on this PC and keeps itself up to date."
+    Say "Done. PrintBill $tag is set up on this PC and keeps itself up to date."
     Finish 0
 } catch {
     Say "ERROR: $($_.Exception.Message)"

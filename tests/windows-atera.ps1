@@ -68,7 +68,9 @@ Check ($code -eq 0) "the script finishes with code 0 (got $code)"
 Check (Said '*running as NT AUTHORITY\SYSTEM on*') "it ran as System"
 Check (Said "Real printer: $office, straight to the printer at 192.0.2.50:9100") "it found the office printer and its address by itself"
 Check (Test-Path $seedExe) "PrintBill is in Program Files"
-$release = Invoke-RestMethod -Uri "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/latest" -Headers @{ 'User-Agent' = 'PrintBill-check' }
+$ask = @{ 'User-Agent' = 'PrintBill-check' }
+if ($env:GH_TOKEN) { $ask['Authorization'] = "Bearer $env:GH_TOKEN" }
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/DonnyIRIS/PrintBill/releases/latest" -Headers $ask
 $digest = (@($release.assets | Where-Object { $_.name -eq 'PrintBill.exe' })[0].digest -replace '^sha256:', '').ToLowerInvariant()
 Check ((Get-FileHash $seedExe -Algorithm SHA256).Hash.ToLowerInvariant() -eq $digest) "it is the published release $($release.tag_name), byte for byte"
 $runValue = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).PrintBill
@@ -178,6 +180,16 @@ Check ($code -eq 0) "named by address, it finishes with code 0 (got $code)"
 Check ((Setting 'target_host') -eq '192.0.2.51') "and the PC now releases to that printer ($(Setting 'target_host'))"
 Check ((Get-Printer -Name 'Billing Printer' -ErrorAction SilentlyContinue) -ne $null) "the Billing Printer is back"
 Check ((Setting 'price_bw') -eq '0.15') "the prices chosen earlier were kept"
+
+Write-Host ""
+Write-Host "=== H. GitHub's checksum cannot be fetched (an office that has asked too often): still installs, still checked"
+Remove-Item -LiteralPath $seedExe -Force
+$code = AsSystem '-ApiBase https://127.0.0.1:9 -NoStart'
+Check ($code -eq 0) "the script finishes with code 0 (got $code)"
+Check (Said '*checked by its name and version instead*') "it says the file was checked by its name and version"
+Check ((Test-Path $seedExe) -and (Get-FileHash $seedExe -Algorithm SHA256).Hash.ToLowerInvariant() -eq $digest) "and what it installed is the published release, byte for byte"
+$code = AsSystem '-ApiBase https://127.0.0.1:9 -NoStart'
+Check ($code -eq 0 -and (Said '*is already in*')) "run again without the checksum, it sees the version is already there (code $code)"
 
 Write-Host ""
 if ($script:wrong.Count -gt 0) {
