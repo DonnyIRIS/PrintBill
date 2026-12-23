@@ -106,7 +106,7 @@ jobs:
       - name: A short look at the billing prompt and the Monthly report on Windows
         if: ${{ inputs.quick != '' }}
         shell: pwsh
-        run: ./tests/windows-quick.ps1 -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe)
+        run: ./tests/windows-atera.ps1 -Harness (Resolve-Path tests/UiShots/bin/Release/net48/UiShots.exe)
 
       # What was on the screen during the checks (the billing prompt, the message when the printer is off).
       - name: Keep the pictures taken during the checks
