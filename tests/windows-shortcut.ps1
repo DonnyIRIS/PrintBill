@@ -22,11 +22,13 @@ New-Item -ItemType Directory -Path $desk -Force | Out-Null
 Copy-Item -LiteralPath $file -Destination $desk
 $copy = Join-Path $desk 'Install PrintBill.cmd'
 $out = Join-Path $env:TEMP "shortcut-out-$PID.txt"
-$p = Start-Process -FilePath "$env:ComSpec" -ArgumentList '/c', "`"`"$copy`"`"" -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err" -WindowStyle Hidden
+Write-Host "  started from PowerShell $($PSVersionTable.PSVersion); its module path names PowerShell 7: $([bool]($env:PSModulePath -match 'PowerShell\\7'))"
+$p = Start-Process -FilePath "$env:ComSpec" -ArgumentList '/c', "`"`"$copy`"`" < nul" -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err" -WindowStyle Hidden
 $null = $p.Handle
 $ended = $p.WaitForExit(240000)
 Get-Content $out, "$out.err" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    | $_" }
-Check $ended "it finishes by itself, without waiting for a key"
+Check $ended "it finishes by itself"
+Check (-not ((Get-Content $out -ErrorAction SilentlyContinue | Out-String) -match 'Press any key|NOT installed')) "it reports no failure and does not stop for a key"
 if (-not $ended) { try { $p.Kill() } catch { } }
 Check ($ended -and $p.ExitCode -eq 0) "it ends with code 0 (got $(if ($ended) { $p.ExitCode } else { 'none' }))"
 Check (Test-Path $installed) "PrintBill is installed for $env:USERNAME"
